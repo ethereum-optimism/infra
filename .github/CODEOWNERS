@@ -2,6 +2,7 @@
 
 /.github/workflows/     @ethereum-optimism/cloud-security
 /.github/actions/       @ethereum-optimism/cloud-security
+/.github/chainguard/    @ethereum-optimism/cloud-security
 /renovate.json          @ethereum-optimism/cloud-security
 /.github/renovate.json  @ethereum-optimism/cloud-security
 /renovate.json5         @ethereum-optimism/cloud-security
