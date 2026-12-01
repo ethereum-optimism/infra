@@ -313,6 +313,69 @@ type TxMonitorConfig struct {
 	PollInterval TOMLDuration `toml:"poll_interval"`
 }
 
+// TrafficTapConfig configures the traffic tap: an opt-in exporter that sends
+// records of what proxyd saw (client calls, backend exchanges, consensus
+// changes) to an HTTP collector. Purely observational — recording is a
+// non-blocking enqueue into a bounded queue, and a full queue drops and counts
+// the record instead of waiting. Zero values mean the documented default.
+type TrafficTapConfig struct {
+	Enabled bool `toml:"enabled"`
+	// SinkURL is the collector endpoint records are POSTed to. Required when
+	// enabled. Reads from the environment when prefixed with $.
+	SinkURL string `toml:"sink_url"`
+	// Instance names this proxyd in every record. Default: the hostname.
+	Instance string `toml:"instance"`
+
+	// QueueMaxRecords and QueueMaxBytes bound the queue between the request
+	// path and the tap's goroutine. Defaults 65536 records and 64 MiB.
+	QueueMaxRecords int   `toml:"queue_max_records"`
+	QueueMaxBytes   int64 `toml:"queue_max_bytes"`
+	// A batch is sent when it reaches BatchMaxRecords or BatchMaxBytes
+	// (uncompressed), or FlushInterval after its first record. Defaults 1000
+	// records, 1 MiB and 250ms.
+	BatchMaxRecords int          `toml:"batch_max_records"`
+	BatchMaxBytes   int          `toml:"batch_max_bytes"`
+	FlushInterval   TOMLDuration `toml:"flush_interval"`
+	// HeartbeatInterval: a heartbeat record is sent when nothing else was
+	// sent for this long. Default 1s.
+	HeartbeatInterval TOMLDuration `toml:"heartbeat_interval"`
+
+	// SinkTimeout bounds one POST. Default 5s.
+	SinkTimeout TOMLDuration `toml:"sink_timeout"`
+	// A failed batch is retried with exponential backoff starting at
+	// RetryBackoff (capped at 2s), at most RetryMaxAttempts times in total and
+	// within RetryMaxDuration, then dropped and reported in a gap record.
+	// Defaults 5 attempts, 15s and 100ms.
+	RetryMaxAttempts int          `toml:"retry_max_attempts"`
+	RetryMaxDuration TOMLDuration `toml:"retry_max_duration"`
+	RetryBackoff     TOMLDuration `toml:"retry_backoff"`
+	// Gzip compresses request bodies (Content-Encoding: gzip). Default true.
+	Gzip *bool `toml:"gzip"`
+
+	// RequestMethods selects the client methods that get request records.
+	// ["*"] records every method; empty records none.
+	RequestMethods []string `toml:"request_methods"`
+	// ClientAttempts records every HTTP exchange with a backend made for
+	// client traffic (retries, failover hops, multicall legs).
+	ClientAttempts bool `toml:"client_attempts"`
+	// PollerAttempts records every HTTP exchange the consensus pollers make.
+	PollerAttempts bool `toml:"poller_attempts"`
+	// Consensus records a consensus-aware group's view whenever it changes.
+	Consensus bool `toml:"consensus"`
+
+	// ParamsMode and ResultMode choose how params and results are recorded:
+	// "full", "identity" or "none". Defaults "full" and "identity".
+	ParamsMode string `toml:"params_mode"`
+	ResultMode string `toml:"result_mode"`
+	// MaxBodyBytes caps a "full" value; larger values are replaced by their
+	// sha256 and size. Default 262144.
+	MaxBodyBytes int `toml:"max_body_bytes"`
+
+	// ShutdownTimeout bounds sending what is queued, then the stop record, on
+	// shutdown. Default 5s.
+	ShutdownTimeout TOMLDuration `toml:"shutdown_timeout"`
+}
+
 type Config struct {
 	WSBackendGroup               string                       `toml:"ws_backend_group"`
 	Server                       ServerConfig                 `toml:"server"`
@@ -332,6 +395,7 @@ type Config struct {
 	InteropValidationConfig      InteropValidationConfig      `toml:"interop_validation"`
 	TxValidationMiddlewareConfig TxValidationMiddlewareConfig `toml:"tx_validation_middleware"`
 	TxMonitor                    TxMonitorConfig              `toml:"tx_monitor"`
+	TrafficTap                   TrafficTapConfig             `toml:"traffic_tap"`
 }
 
 type InteropValidationConfig struct {

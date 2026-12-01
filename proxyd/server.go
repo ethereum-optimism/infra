@@ -113,6 +113,7 @@ type Server struct {
 	txValidationFailOpen     bool
 	txFilter                 *TxFilter
 	txMonitor                *TxMonitor
+	tap                      *Tap
 	isDraining               atomic.Bool
 	gracefulShutdownDuration time.Duration
 }
@@ -686,9 +687,11 @@ func (s *Server) prepareRPCForForward(
 	isLimited limiterFunc,
 	bypassLimit bool,
 	source string,
+	tr *tapReqElem,
 ) (*RPCRes, string, *common.Hash) {
 	if err := ValidateRPCReq(parsedReq); err != nil {
 		RecordRPCError(ctx, BackendProxyd, MethodUnknown, err)
+		tr.reject(tapRejectInvalid)
 		return NewRPCErrorRes(nil, err), "", nil
 	}
 
@@ -709,6 +712,7 @@ func (s *Server) prepareRPCForForward(
 			"remote_ip", GetClientIP(ctx),
 		)
 		RecordRPCError(ctx, BackendProxyd, MethodNotAllowed, ErrMethodNotWhitelisted)
+		tr.reject(tapRejectNotAllowed)
 		return NewRPCErrorRes(parsedReq.ID, ErrMethodNotWhitelisted), "", nil
 	}
 
@@ -722,6 +726,7 @@ func (s *Server) prepareRPCForForward(
 			"remote_ip", GetClientIP(ctx),
 		)
 		RecordRPCError(ctx, BackendProxyd, parsedReq.Method, ErrOverRateLimit)
+		tr.reject(tapRejectRateLimit)
 		return NewRPCErrorRes(parsedReq.ID, ErrOverRateLimit), "", nil
 	}
 
@@ -730,6 +735,7 @@ func (s *Server) prepareRPCForForward(
 		sub, err := s.txFilter.Build(ctx, parsedReq, bypassLimit)
 		if err != nil {
 			RecordRPCError(ctx, BackendProxyd, parsedReq.Method, err)
+			tr.reject(tapRejectDecode)
 			return NewRPCErrorRes(parsedReq.ID, err), "", nil
 		}
 
@@ -739,8 +745,9 @@ func (s *Server) prepareRPCForForward(
 			txHash = &hash
 		}
 
-		if err := s.txFilter.Apply(ctx, sub); err != nil {
+		if module, err := s.txFilter.apply(ctx, sub); err != nil {
 			RecordRPCError(ctx, BackendProxyd, parsedReq.Method, err)
+			tr.reject(module)
 			return NewRPCErrorRes(parsedReq.ID, err), "", nil
 		}
 	}
@@ -805,6 +812,10 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 	ids := make(map[string]int, len(reqs))
 	txHashes := make(map[int]common.Hash) // tracks tx hashes by request index for forwarding logs
 
+	// Traffic tap: request-record state, created on the first element whose
+	// method the tap records; nil otherwise.
+	var tr *tapRequests
+
 	for i := range reqs {
 		parsedReq, err := ParseRPCReq(reqs[i])
 		if err != nil {
@@ -812,6 +823,10 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 			responses[i] = NewRPCErrorRes(nil, err)
 			callMethods[i] = MethodUnknown
 			callBackends[i] = BackendProxyd
+			if s.tap.wantsRequest("") { // only with request_methods = ["*"]
+				te := s.tap.requestElem(&tr, ctx, len(reqs), isBatch, i, "", nil)
+				te.servedBy, te.done = BackendProxyd, time.Now()
+			}
 			continue
 		}
 
@@ -829,10 +844,17 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 
 		callMethods[i] = s.metricMethodName(parsedReq.Method)
 
-		localRes, group, txHash := s.prepareRPCForForward(ctx, parsedReq, isLimited, bypassLimit, RPCRequestSourceHTTP)
+		var te *tapReqElem
+		if s.tap.wantsRequest(parsedReq.Method) {
+			te = s.tap.requestElem(&tr, ctx, len(reqs), isBatch, i, parsedReq.Method, parsedReq.Params)
+		}
+		localRes, group, txHash := s.prepareRPCForForward(ctx, parsedReq, isLimited, bypassLimit, RPCRequestSourceHTTP, te)
 		if localRes != nil {
 			responses[i] = localRes
 			callBackends[i] = BackendProxyd
+			if te != nil {
+				te.servedBy, te.done = BackendProxyd, time.Now()
+			}
 			continue
 		}
 		if txHash != nil {
@@ -858,6 +880,9 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 				responses[req.Index] = backendRes
 				callBackends[req.Index] = BackendCache
 				cached = true
+				if tr != nil {
+					tr.answered(req.Index, BackendCache, time.Now())
+				}
 			} else {
 				cacheMisses = append(cacheMisses, req)
 			}
@@ -884,12 +909,25 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 				// That status differs between the batch and single-request paths — see
 				// deadlineShortCircuitStatus.
 				recordRPCCallsAll(callMethods, callBackends, RPCRequestSourceHTTP, deadlineShortCircuitStatus(isBatch))
+				if tr != nil {
+					// The error HandleRPC writes for DeadlineExceeded.
+					wholesale := ErrInternal
+					if isBatch {
+						wholesale = ErrGatewayTimeout
+					}
+					s.tap.emitRequests(tr, nil, wholesale)
+				}
 				return nil, false, "", httpRequestMethodLabel(isBatch, callMethods), context.DeadlineExceeded
 			}
 
 			start := i * s.maxUpstreamBatchSize
 			end := int(math.Min(float64(start+s.maxUpstreamBatchSize), float64(len(cacheMisses))))
 			elems := cacheMisses[start:end]
+			if tr != nil {
+				for _, elem := range elems {
+					tr.elems[elem.Index].forwarded = true
+				}
+			}
 			forwardStart := time.Now()
 			res, sb, err := s.BackendGroups[group.backendGroup].Forward(ctx, createBatchRequest(elems), isBatch)
 			forwardDuration := time.Since(forwardStart)
@@ -903,6 +941,9 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 					// case above for why every element must use the fallback status
 					// rather than any per-element result computed so far.
 					recordRPCCallsAll(callMethods, callBackends, RPCRequestSourceHTTP, statusCodeBadRequest)
+					if tr != nil {
+						s.tap.emitRequests(tr, nil, ErrInvalidRequest(err.Error()))
+					}
 					return nil, false, "", httpRequestMethodLabel(isBatch, callMethods), err
 				}
 				log.Error(
@@ -952,8 +993,19 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 			// both to BackendProxyd, which is the correct attribution: neither case was
 			// served by a backend.
 			forwardedBy := backendNameFromServedBy(sb)
+			var tapDone time.Time
+			if tr != nil {
+				tapDone = time.Now()
+			}
 			for i := range elems {
 				responses[elems[i].Index] = res[i]
+				if tr != nil {
+					tapServedBy := sb
+					if res[i].servedLocally || sb == "" {
+						tapServedBy = BackendProxyd
+					}
+					tr.answered(elems[i].Index, tapServedBy, tapDone)
+				}
 				// With a *partial* override, sb names the backend that served the
 				// remaining elements, so the overridden ones must not inherit it — they
 				// were answered by proxyd from consensus state or rejected by a rewrite.
@@ -986,6 +1038,10 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 	}
 
 	recordRPCCalls(responses, callMethods, callBackends, RPCRequestSourceHTTP, statusCodeInternal)
+
+	if tr != nil {
+		s.tap.emitRequests(tr, responses, nil)
+	}
 
 	return responses, cached, servedByString, httpRequestMethodLabel(isBatch, callMethods), nil
 }
@@ -1064,27 +1120,42 @@ func (s *Server) shouldHandleWSRPC(req *RPCReq) bool {
 }
 
 func (s *Server) handleWSRPC(ctx context.Context, req *RPCReq, isLimited limiterFunc, bypassLimit bool) *RPCRes {
-	res, servedBy := s.handleWSRPCInner(ctx, req, isLimited, bypassLimit)
+	// Traffic tap: begin the request record before handling, which may
+	// rewrite req.Method and req.Params.
+	var tapEv *tapEvent
+	var te *tapReqElem
+	if s.tap.wantsRequest(req.Method) {
+		tapEv = s.tap.beginWSRequest(ctx, req)
+		te = &tapEv.r
+	}
+	res, servedBy := s.handleWSRPCInner(ctx, req, isLimited, bypassLimit, te)
 	RecordRPCCall(
 		backendNameFromServedBy(servedBy),
 		s.metricMethodName(req.Method),
 		statusCodeForRPCRes(res),
 		RPCRequestSourceWS,
 	)
+	if tapEv != nil {
+		s.tap.endWSRequest(tapEv, res, servedBy)
+	}
 	return res
 }
 
 // handleWSRPCInner resolves a single WS RPC and reports which backend served it.
 // The empty string means no backend was reached — proxyd answered locally.
-func (s *Server) handleWSRPCInner(ctx context.Context, req *RPCReq, isLimited limiterFunc, bypassLimit bool) (*RPCRes, string) {
+func (s *Server) handleWSRPCInner(ctx context.Context, req *RPCReq, isLimited limiterFunc, bypassLimit bool, tr *tapReqElem) (*RPCRes, string) {
 	if s.rpcMethodMappings[req.Method] == "" {
 		RecordRPCError(ctx, BackendProxyd, MethodNotAllowed, ErrMethodNotWhitelisted)
+		tr.reject(tapRejectNotAllowed)
 		return NewRPCErrorRes(req.ID, ErrMethodNotWhitelisted), ""
 	}
 
-	localRes, group, txHash := s.prepareRPCForForward(ctx, req, isLimited, bypassLimit, RPCRequestSourceWS)
+	localRes, group, txHash := s.prepareRPCForForward(ctx, req, isLimited, bypassLimit, RPCRequestSourceWS, tr)
 	if localRes != nil {
 		return localRes, ""
+	}
+	if tr != nil {
+		tr.forwarded = true
 	}
 
 	forwardStart := time.Now()

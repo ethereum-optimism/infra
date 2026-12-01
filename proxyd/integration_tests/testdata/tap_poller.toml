@@ -1,0 +1,38 @@
+# The first intended deployment: a proxyd in front of L1 nodes that records
+# only the consensus pollers' exchanges and the consensus view.
+[server]
+rpc_port = 8545
+
+[backend]
+response_timeout_seconds = 1
+max_degraded_latency_threshold = "30ms"
+
+[backends]
+[backends.node1]
+rpc_url = "$NODE1_URL"
+
+[backends.node2]
+rpc_url = "$NODE2_URL"
+
+[backend_groups]
+[backend_groups.node]
+backends = ["node1", "node2"]
+routing_strategy = "consensus_aware"
+consensus_handler = "noop" # the test drives the poller
+consensus_ban_period = "1m"
+consensus_max_update_threshold = "2m"
+consensus_max_block_lag = 8
+consensus_min_peer_count = 4
+
+[rpc_method_mappings]
+eth_chainId = "node"
+eth_getBlockByNumber = "node"
+
+[traffic_tap]
+enabled = true
+sink_url = "$TAP_SINK_URL"
+instance = "tap-test"
+flush_interval = "10ms"
+heartbeat_interval = "1h"
+poller_attempts = true
+consensus = true

@@ -134,6 +134,18 @@ func Start(config *Config) (*Server, func(), error) {
 		}
 	}
 
+	// The traffic tap is built before the backends, groups and server so each
+	// can hold it from construction; nil when disabled. Start() happens after
+	// the consensus pollers exist: records observed earlier wait in its queue.
+	var tap *Tap
+	if config.TrafficTap.Enabled {
+		var err error
+		tap, err = NewTap(config.TrafficTap)
+		if err != nil {
+			return nil, nil, fmt.Errorf("error creating traffic tap: %w", err)
+		}
+	}
+
 	maxConcurrentRPCs := config.Server.MaxConcurrentRPCs
 	var rpcRequestSemaphore *semaphore.Weighted
 	if config.Server.DisableConcurrentRequestSemaphore {
@@ -263,6 +275,7 @@ func Start(config *Config) (*Server, func(), error) {
 		opts = append(opts, WithConsensusReceiptTarget(receiptsTarget))
 
 		back := NewBackend(name, rpcURL, wsURL, rpcRequestSemaphore, opts...)
+		back.tap = tap
 		backendNames = append(backendNames, name)
 		backendsByName[name] = back
 		log.Info("configured backend",
@@ -434,6 +447,7 @@ func Start(config *Config) (*Server, func(), error) {
 			routingStrategy:        bg.RoutingStrategy,
 			multicallRPCErrorCheck: bg.MulticallRPCErrorCheck,
 			maxBlockRange:          maxBlockRange,
+			tap:                    tap,
 		}
 	}
 
@@ -592,6 +606,7 @@ func Start(config *Config) (*Server, func(), error) {
 		}
 		srv.txMonitor = txMonitor
 	}
+	srv.tap = tap
 
 	// Enable to support browser websocket connections.
 	// See https://pkg.go.dev/github.com/gorilla/websocket#hdr-Origin_Considerations
@@ -764,6 +779,7 @@ func Start(config *Config) (*Server, func(), error) {
 	if txMonitor != nil {
 		txMonitor.Start()
 	}
+	tap.Start()
 
 	<-errTimer.C
 	log.Info("started proxyd")
@@ -782,6 +798,10 @@ func Start(config *Config) (*Server, func(), error) {
 		if txMonitor != nil {
 			log.Info("stopping tx monitor")
 			txMonitor.Shutdown()
+		}
+		if tap != nil {
+			log.Info("stopping traffic tap")
+			tap.Shutdown()
 		}
 		log.Info("goodbye")
 	}

@@ -1,0 +1,32 @@
+[server]
+rpc_port = 8545
+
+[backend]
+response_timeout_seconds = 1
+
+[backends]
+[backends.good]
+rpc_url = "$GOOD_BACKEND_RPC_URL"
+ws_url = "$GOOD_BACKEND_RPC_URL"
+
+[backend_groups]
+[backend_groups.main]
+backends = ["good"]
+
+[rpc_method_mappings]
+eth_chainId = "main"
+
+[traffic_tap]
+enabled = true
+sink_url = "$TAP_SINK_URL"
+instance = "tap-test"
+flush_interval = "10ms"
+heartbeat_interval = "1h"
+request_methods = ["*"]
+client_attempts = true
+# Small queue and slow, hopeless retries so both loss paths are exercised.
+queue_max_records = 64
+sink_timeout = "500ms"
+retry_max_attempts = 3
+retry_backoff = "10ms"
+retry_max_duration = "3s"

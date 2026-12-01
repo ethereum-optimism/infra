@@ -411,6 +411,9 @@ type Backend struct {
 
 	weight             int
 	allowedStatusCodes []int
+
+	// tap is the traffic tap, nil when disabled. Set at startup only.
+	tap *Tap
 }
 
 type BackendOpt func(b *Backend)
@@ -684,6 +687,11 @@ func (b *Backend) Forward(ctx context.Context, reqs []*RPCReq, isBatch bool) ([]
 }
 
 func (b *Backend) ForwardWithSource(ctx context.Context, reqs []*RPCReq, isBatch bool, source string) ([]*RPCRes, error) {
+	return b.forward(ctx, reqs, isBatch, source, tapAttemptSrc{})
+}
+
+// forward is ForwardWithSource with the traffic tap's view of the caller.
+func (b *Backend) forward(ctx context.Context, reqs []*RPCReq, isBatch bool, source string, src tapAttemptSrc) ([]*RPCRes, error) {
 	var lastError error
 	// <= to account for the first attempt not technically being
 	// a retry
@@ -709,7 +717,7 @@ func (b *Backend) ForwardWithSource(ctx context.Context, reqs []*RPCReq, isBatch
 			"max_attempts", b.maxRetries+1,
 			"method", metricLabelMethod,
 		)
-		res, err := b.doForward(ctx, reqs, isBatch)
+		res, err := b.doForwardFrom(ctx, reqs, isBatch, src)
 		switch err {
 		case nil: // do nothing
 		case ErrBackendResponseTooLarge:
@@ -810,8 +818,14 @@ func (b *Backend) ProxyWS(clientConn *websocket.Conn, methodWhitelist *StringSet
 	}), nil
 }
 
-// ForwardRPC makes a call directly to a backend and populate the response into `res`
+// ForwardRPC makes a call directly to a backend and populate the response into `res`.
+// It is proxyd's own call path (the consensus pollers use it), so the traffic
+// tap records its exchanges as poller calls.
 func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method string, params ...any) error {
+	return b.forwardRPC(ctx, tapAttemptSrc{poller: true}, res, id, method, params...)
+}
+
+func (b *Backend) forwardRPC(ctx context.Context, src tapAttemptSrc, res *RPCRes, id string, method string, params ...any) error {
 	jsonParams, err := json.Marshal(params)
 	if err != nil {
 		return err
@@ -824,7 +838,7 @@ func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method
 		ID:      []byte(id),
 	}
 
-	slicedRes, err := b.doForward(ctx, []*RPCReq{&rpcReq}, false)
+	slicedRes, err := b.doForwardFrom(ctx, []*RPCReq{&rpcReq}, false, src)
 	if err != nil {
 		return err
 	}
@@ -841,6 +855,25 @@ func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method
 }
 
 func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool) ([]*RPCRes, error) {
+	return b.doForwardFrom(ctx, rpcReqs, isBatch, tapAttemptSrc{})
+}
+
+// doForwardFrom makes one HTTP exchange with the backend. When the traffic tap
+// records exchanges from src, it hands the tap the exact bytes sent and
+// received; otherwise the only extra work is the nil/flag check.
+func (b *Backend) doForwardFrom(ctx context.Context, rpcReqs []*RPCReq, isBatch bool, src tapAttemptSrc) ([]*RPCRes, error) {
+	if !b.tap.wantsAttempt(src) {
+		return b.exchange(ctx, rpcReqs, isBatch, nil)
+	}
+	var obs tapAttemptObs
+	res, err := b.exchange(ctx, rpcReqs, isBatch, &obs)
+	b.tap.observeAttempt(ctx, b.Name, src, &obs, err)
+	return res, err
+}
+
+// exchange is the body of doForward. obs is nil unless the traffic tap
+// records this exchange.
+func (b *Backend) exchange(ctx context.Context, rpcReqs []*RPCReq, isBatch bool, obs *tapAttemptObs) ([]*RPCRes, error) {
 	// we are concerned about network error rates, so we record 1 request independently of how many are in the batch
 	b.networkRequestsSlidingWindow.Incr()
 
@@ -939,9 +972,15 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 	}
 
 	start := time.Now()
+	if obs != nil {
+		obs.start, obs.reqBody = start, body
+	}
 	httpRes, err := b.client.DoLimited(httpReq)
 	if httpRes != nil && httpRes.Body != nil {
 		defer httpRes.Body.Close()
+	}
+	if obs != nil && httpRes != nil {
+		obs.status = httpRes.StatusCode
 	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrTooManyRequests) {
@@ -974,6 +1013,12 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 	}
 
 	resB, err := io.ReadAll(LimitReader(httpRes.Body, b.maxResponseSize))
+	if obs != nil {
+		obs.readAt = time.Now()
+		if err == nil {
+			obs.resBody = resB
+		}
+	}
 	if errors.Is(err, ErrLimitReaderOverLimit) {
 		return nil, ErrBackendResponseTooLarge
 	}
@@ -1026,6 +1071,13 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 	if httpRes.StatusCode != 200 {
 		for _, res := range rpcRes {
 			res.Error.HTTPErrorCode = httpRes.StatusCode
+		}
+	}
+	// Traffic tap: note response sizes for request records' byte accounting.
+	if b.tap.wantsRequests() {
+		share := len(resB) / len(rpcRes)
+		for _, res := range rpcRes {
+			res.tapRawLen = share
 		}
 	}
 	duration := time.Since(start)
@@ -1127,6 +1179,9 @@ type BackendGroup struct {
 	routingStrategy        RoutingStrategy
 	multicallRPCErrorCheck bool
 	maxBlockRange          uint64
+
+	// tap is the traffic tap, nil when disabled. Set at startup only.
+	tap *Tap
 }
 
 func (bg *BackendGroup) GetRoutingStrategy() RoutingStrategy {
@@ -1995,7 +2050,7 @@ func (bg *BackendGroup) ForwardRequestToBackendGroup(
 
 		if len(rpcReqs) > 0 {
 
-			res, err = back.ForwardWithSource(ctx, rpcReqs, isBatch, source)
+			res, err = back.forward(ctx, rpcReqs, isBatch, source, tapAttemptSrc{group: bg.Name})
 
 			// below are errors that we explicitly handle so that we don't
 			// mark this request as unserviceable (unserviceable requests
