@@ -1074,7 +1074,7 @@ func (b *Backend) exchange(ctx context.Context, rpcReqs []*RPCReq, isBatch bool,
 		}
 	}
 	// Traffic tap: note response sizes for request records' byte accounting.
-	if b.tap.wantsRequests() {
+	if len(rpcRes) > 0 && b.tap.wantsRequests() {
 		share := len(resB) / len(rpcRes)
 		for _, res := range rpcRes {
 			res.tapRawLen = share
