@@ -1,6 +1,7 @@
 package integration_tests
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
@@ -459,31 +460,19 @@ func TestInteropValidation_Deduplication(t *testing.T) {
 
 	sendRawTransaction := makeSendRawTransaction(fakeInteropReqParams)
 
-	// Testing plan:
-	// - we want the deduplication to remove the entries such that final output is left with the 5 entries ["0x01...", "0x03...", "0x01...", "0x02...", "0x03..."]
-	// - so, we will test that by first having an access size limit of 4 and failing the check,
-	// followed by resetting the access size limit to 5 and passing the check.
-	// - This will depict that behind the scenes, the 10 entries get deduplicated to 5 entries (because obviously they fail against an access size limit of 4 but not 5)
-
-	oldAccessSizeLimit := 4
-	newAccessSizeLimit := 5
-
+	// The size limit applies to the access list proxyd forwards: the raw 10 entries, since the
+	// backend receives the signed transaction unchanged. proxyd's own filter call still gets the
+	// deduplicated 5 entries.
 	{
-		// basic checks confirming our fakeTx has 10 (duplicated) entries in it
 		var fakeTxStorageEntries []common.Hash
 		for _, tuple := range fakeTx.AccessList() {
 			require.Equal(t, predeploys.CrossL2InboxAddr, tuple.Address)
 			fakeTxStorageEntries = append(fakeTxStorageEntries, tuple.StorageKeys...)
 		}
-		require.Equal(t, len(fakeTxStorageEntries), 10)
-
-		// the original duplicated access list is greater than the old as well as new access list size limits
-		// so if the deduplication fails against both the size limit check, that would signify the failure of deduplication logic, thereby testing a bad path
-		require.Greater(t, len(fakeTxStorageEntries), oldAccessSizeLimit)
-		require.Greater(t, len(fakeTxStorageEntries), newAccessSizeLimit)
+		require.Equal(t, 10, len(fakeTxStorageEntries))
 	}
 
-	config.InteropValidationConfig.AccessListSizeLimit = oldAccessSizeLimit
+	config.InteropValidationConfig.AccessListSizeLimit = 9
 
 	_, shutdown, err := proxyd.Start(config)
 	require.NoError(t, err)
@@ -499,25 +488,32 @@ func TestInteropValidation_Deduplication(t *testing.T) {
 	observedResp, observedCode, err := client.SendRequest(sendRawTransaction)
 
 	require.NoError(t, err)
-	require.Equal(t, 413, observedCode, "the request should have failed because of the expectation of the deduplicated entries being 5")
+	require.Equal(t, 413, observedCode, "10 forwarded entries must exceed a limit of 9, even though 5 are distinct")
 	require.Contains(t, string(observedResp), fmt.Sprintf("\"code\":%d", -32022))
 	require.Contains(t, string(observedResp), "access list out of bounds")
-	require.Equal(t, len(validatingBackend1.requests), 0) // no request was sent to the validating backend (interop filter) because the number of entries to be passed were found to be more than the size limit of 4
+	require.Equal(t, len(validatingBackend1.requests), 0)
 
 	shutdown()
 	firstShutdownAlreadyCalled = true
 
-	config.InteropValidationConfig.AccessListSizeLimit = newAccessSizeLimit
+	config.InteropValidationConfig.AccessListSizeLimit = 10
 
 	_, shutdown, err = proxyd.Start(config)
 	require.NoError(t, err)
 	defer shutdown()
 
-	// our expectation of the deduplication entries being 5 is confirmed by the fact that the request now succeeds the access list size limit check against 5
 	_, observedCode, err = client.SendRequest(sendRawTransaction)
 	require.NoError(t, err)
-	require.Equal(t, 200, observedCode, "the request should have succeeded because of the expectation of the deduplicated entries being 5")
-	require.Equal(t, len(validatingBackend1.requests), 1) // the success is represented by the fact that the request was sent to the validating backend (interop filter)
+	require.Equal(t, 200, observedCode)
+	require.Equal(t, len(validatingBackend1.requests), 1)
+
+	var filterReq struct {
+		Params []json.RawMessage `json:"params"`
+	}
+	require.NoError(t, json.Unmarshal(validatingBackend1.requests[0].Body, &filterReq))
+	var filterEntries []common.Hash
+	require.NoError(t, json.Unmarshal(filterReq.Params[0], &filterEntries))
+	require.Len(t, filterEntries, 5, "the filter call must carry the deduplicated entries")
 }
 
 func TestInteropValidation_StaticParseAccessPrevalidationCheck(t *testing.T) {
