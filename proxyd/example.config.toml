@@ -217,3 +217,54 @@ fail_open = true
 # max_pending = 10000
 # Block poll cadence, default 1s
 # poll_interval = "1s"
+
+# Traffic tap: exports records of what proxyd saw (client calls, backend
+# exchanges, consensus changes) to an HTTP collector as NDJSON. Off by
+# default. Recording never blocks or fails a request: records go into a
+# bounded queue and are dropped (and reported in gap records) when it is full.
+# See the README section "Traffic tap" for the record formats.
+# [traffic_tap]
+# enabled = true
+# Collector endpoint, required. Reads from the environment when prefixed with $.
+# Never logged or recorded in full.
+# sink_url = "$TRAFFIC_TAP_SINK_URL"
+# Name of this proxyd in every record, default the hostname.
+# instance = "proxyd-0"
+# Client methods that get a request record; ["*"] for all, empty for none.
+# request_methods = ["eth_sendRawTransaction", "eth_sendRawTransactionConditional"]
+# An attempt record for every HTTP exchange with a backend made for client
+# traffic (retries, failover hops, multicall legs), default false.
+# client_attempts = false
+# An attempt record for every consensus-poller call, default false.
+# poller_attempts = false
+# A consensus record whenever a consensus-aware group's view changes, default false.
+# consensus = false
+# How params and results are recorded: "full", "identity" or "none".
+# Defaults "full" and "identity".
+# params_mode = "full"
+# result_mode = "identity"
+# Largest value recorded in full; larger ones become a sha256 and size. Default 262144.
+# max_body_bytes = 262144
+# Queue bounds between the request path and the tap, defaults 65536 records
+# and 64 MiB.
+# queue_max_records = 65536
+# queue_max_bytes = 67108864
+# A batch is sent at this many records or uncompressed bytes, or this long
+# after its first record. Defaults 1000, 1 MiB and 250ms.
+# batch_max_records = 1000
+# batch_max_bytes = 1048576
+# flush_interval = "250ms"
+# A heartbeat record is sent when nothing else was sent for this long, default 1s.
+# heartbeat_interval = "1s"
+# Timeout of one POST, default 5s.
+# sink_timeout = "5s"
+# A failed batch is retried with backoff from retry_backoff (doubling, capped
+# at 2s), at most retry_max_attempts times within retry_max_duration, then
+# dropped and reported in a gap record. Defaults 5, 15s and 100ms.
+# retry_max_attempts = 5
+# retry_max_duration = "15s"
+# retry_backoff = "100ms"
+# Gzip request bodies, default true.
+# gzip = true
+# Time allowed on shutdown to send what is queued and the stop record, default 5s.
+# shutdown_timeout = "5s"
