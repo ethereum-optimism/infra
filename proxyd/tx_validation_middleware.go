@@ -321,7 +321,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 	// fail_open says.
 	if missing := missingVerdicts(txsWithSenders, verdicts); len(missing) > 0 {
 		if m.allowMissingVerdicts {
-			log.Info("tx validation response missing verdicts, allowing transactions through (allow_missing_verdicts=true)",
+			log.Debug("tx validation response missing verdicts, allowing transactions through (allow_missing_verdicts=true)",
 				"req_id", GetReqID(ctx),
 				"method", method,
 				"missing_tx_hashes", strings.Join(missing, ","),
