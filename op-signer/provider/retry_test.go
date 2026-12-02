@@ -68,6 +68,17 @@ func TestWithRetry_DisabledReturnsInnerProvider(t *testing.T) {
 	assert.Same(t, inner, p)
 }
 
+func TestWithRetry_CreatesSeriesAtZero(t *testing.T) {
+	WithRetry(log.Root(), &stubProvider{}, RetryConfig{AttemptTimeout: time.Second, MaxAttempts: 3})
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(MetricKMSAttemptTimeoutsTotal)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	assert.Len(t, families[0].GetMetric(), 4, "sign_digest and get_public_key, each with retried and exhausted")
+}
+
 func TestWithRetry_RetriesStalledAttempt(t *testing.T) {
 	inner := &stubProvider{behaviors: []func(context.Context) ([]byte, error){
 		nil, // first attempt stalls

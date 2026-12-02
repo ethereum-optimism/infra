@@ -66,6 +66,12 @@ func WithRetry(logger log.Logger, inner SignatureProvider, cfg RetryConfig) Sign
 	if !cfg.Enabled() {
 		return inner
 	}
+	// Create every series at zero, so that alerts with increase() see the first timeout.
+	for _, operation := range []string{"sign_digest", "get_public_key"} {
+		for _, result := range []string{"retried", "exhausted"} {
+			MetricKMSAttemptTimeoutsTotal.WithLabelValues(operation, result)
+		}
+	}
 	return &retryingSignatureProvider{logger: logger, inner: inner, cfg: cfg}
 }
 
