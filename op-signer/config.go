@@ -30,15 +30,15 @@ func CLIFlags(envPrefix string) []cli.Flag {
 		},
 		&cli.DurationFlag{
 			Name: KMSAttemptTimeoutFlagName,
-			Usage: "Timeout of one KMS call attempt (sign or get public key). When an attempt times out and the " +
-				"client still waits, op-signer starts a new attempt. 0 disables the timeout and the retries, " +
-				"so each call is bounded only by the deadline of the incoming request.",
+			Usage: "Timeout of one KMS signing attempt. For GCP and AWS, one attempt is GetPublicKey plus the sign " +
+				"call. When an attempt times out and the client still waits, op-signer starts a new attempt. " +
+				"0 disables the timeout and the retries. Otherwise at least 100ms.",
 			Value:   0,
 			EnvVars: opservice.PrefixEnvVar(envPrefix, "KMS_ATTEMPT_TIMEOUT"),
 		},
 		&cli.IntFlag{
 			Name:    KMSMaxAttemptsFlagName,
-			Usage:   "Maximum attempts per KMS call when " + KMSAttemptTimeoutFlagName + " is set",
+			Usage:   "Maximum attempts per KMS call when " + KMSAttemptTimeoutFlagName + " is set (1 to 10)",
 			Value:   3,
 			EnvVars: opservice.PrefixEnvVar(envPrefix, "KMS_MAX_ATTEMPTS"),
 		},

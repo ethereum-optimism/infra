@@ -97,6 +97,7 @@ func (s *SignerApp) initMetrics(cfg *Config) error {
 	registry.MustRegister(service.MetricSignBlockPayloadTotal)
 	registry.MustRegister(service.MetricSignMessageTotal)
 	registry.MustRegister(provider.MetricKMSAttemptTimeoutsTotal)
+	registry.MustRegister(provider.MetricKMSCallsWithTimeoutTotal)
 	s.registry = registry // some things require metrics registry
 
 	if !cfg.MetricsConfig.Enabled {

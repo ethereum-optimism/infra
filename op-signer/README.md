@@ -72,14 +72,22 @@ openssl ecparam -name secp256k1 -genkey -noout -param_enc explicit -out "ec_priv
 
 ### KMS per-attempt timeout
 
-A single KMS call can stall on one slow KMS backend while other calls stay fast. By default `op-signer` has no timeout of its own, so a stalled call holds the request until the client gives up.
+A single KMS call can stall on one slow KMS backend while other calls stay fast. By default `op-signer` sets no timeout of its own. A stalled call then holds the request until the client gives up, or until the server's write timeout (about 30 s) or the KMS client's default timeout (60 s for GCP).
 
-Set `--kms.attempt-timeout` (`OP_SIGNER_KMS_ATTEMPT_TIMEOUT`) to give each KMS attempt its own timeout. When an attempt times out and the client still waits, `op-signer` starts a new attempt, up to `--kms.max-attempts` (`OP_SIGNER_KMS_MAX_ATTEMPTS`, default 3). Other errors are not retried.
+Set `--kms.attempt-timeout` (`OP_SIGNER_KMS_ATTEMPT_TIMEOUT`) to give each signing attempt its own timeout. When an attempt times out and the client still waits, `op-signer` starts a new attempt, up to `--kms.max-attempts` (`OP_SIGNER_KMS_MAX_ATTEMPTS`, default 3). Errors that the KMS client returns are not retried by `op-signer`.
 
-- The default is `0`, which keeps the old behavior.
+- The default is `0`, which keeps the old behavior. Otherwise the timeout must be at least `100ms`, and the attempts must be 1 to 10.
+- For GCP and AWS, one attempt is two KMS calls in a row: `GetPublicKey`, then the sign call. Choose the timeout for both together.
+- The KMS client retries some fast errors itself (for example `Unavailable`, or AWS throttling) inside an attempt. If those retries use up the attempt time, the attempt counts as a timeout and is retried.
 - Keep `attempt-timeout × max-attempts` below the client's request timeout. For block signing, the client cancels at 5 s, so `1s` with 3 attempts fits.
 - Choose a timeout well above the normal KMS latency of the key, or normal calls are cancelled and retried.
-- The metric `signer_kms_attempt_timeouts_total{operation, result}` counts timed-out attempts. `result="retried"` means a new attempt started, `result="exhausted"` means it was the last attempt.
+- In a broad KMS slowdown, each signature can make up to `max-attempts` times the KMS calls. The setting is meant for latency-sensitive signers, such as block signers.
+- The `LOCAL` provider ignores the context, so the setting has no effect there.
+
+Metrics:
+
+- `signer_kms_attempt_timeouts_total{result}` counts attempts that timed out. `result="retried"` means a new attempt started, `result="exhausted"` means it was the last attempt.
+- `signer_kms_calls_with_timeout_total{outcome}` counts signing calls that had at least one timed-out attempt. `outcome` is `succeeded`, `failed`, or `caller_ended` (the client cancelled or its deadline ended).
 
 ## Message signing
 
