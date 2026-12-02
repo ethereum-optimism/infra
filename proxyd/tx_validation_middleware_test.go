@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -139,61 +140,107 @@ func TestValidateTransactions_SingleTx(t *testing.T) {
 	}
 
 	// fail_open=false so a pass here can only come from the verdict itself.
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, false)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.NoError(t, err)
 	require.True(t, validationCalled)
 }
 
-func TestValidateTransactions_MissingVerdict_FailOpen(t *testing.T) {
-	txs := []*types.Transaction{createSignedTestTransaction(t), createSignedTestTransaction(t)}
+func TestValidateTransactions_MissingVerdict_Rejected(t *testing.T) {
+	for _, failOpen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fail_open=%t", failOpen), func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prev := log.Root()
+			log.SetDefault(log.NewLogger(slog.NewJSONHandler(&logBuf, nil)))
+			t.Cleanup(func() { log.SetDefault(prev) })
 
-	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
-		// The service could not parse the second tx and left it out.
-		return map[string]bool{txs[0].Hash().Hex(): false}, nil
+			txs := []*types.Transaction{createSignedTestTransaction(t), createSignedTestTransaction(t)}
+			mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
+				return map[string]bool{txs[0].Hash().Hex(): false}, nil
+			}
+
+			counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_rejected")
+			before := testutil.ToFloat64(counter)
+			m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: failOpen}
+			err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
+			require.Equal(t, ErrTransactionRejected, err)
+			require.Equal(t, before+1, testutil.ToFloat64(counter))
+
+			var entry map[string]any
+			for _, line := range bytes.Split(logBuf.Bytes(), []byte("\n")) {
+				var e map[string]any
+				if json.Unmarshal(line, &e) == nil && e["msg"] == "tx validation response missing verdicts, rejecting transactions" {
+					entry = e
+				}
+			}
+			require.NotNil(t, entry, "missing warning log; got logs:\n%s", logBuf.String())
+			require.Equal(t, "WARN", entry["level"])
+			require.Equal(t, txs[1].Hash().Hex(), entry["missing_tx_hashes"])
+		})
 	}
-
-	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_fail_open")
-	before := testutil.ToFloat64(counter)
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
-	require.NoError(t, err)
-	require.Equal(t, before+1, testutil.ToFloat64(counter))
 }
 
-func TestValidateTransactions_MissingVerdict_FailClosed(t *testing.T) {
-	txs := []*types.Transaction{createSignedTestTransaction(t), createSignedTestTransaction(t)}
-
-	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
-		return map[string]bool{txs[0].Hash().Hex(): false}, nil
-	}
-
-	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_fail_closed")
-	before := testutil.ToFloat64(counter)
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, false)
-	require.Equal(t, ErrTransactionRejected, err)
-	require.Equal(t, before+1, testutil.ToFloat64(counter))
-}
-
-func TestValidateTransactions_EmptyResponse_FailClosed(t *testing.T) {
+func TestValidateTransactions_EmptyResponse_Rejected(t *testing.T) {
 	tx := createSignedTestTransaction(t)
 
 	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
 		return map[string]bool{}, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, false)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.Equal(t, ErrTransactionRejected, err)
 }
 
-func TestValidateTransactions_UnauthorizedWinsOverMissingVerdict(t *testing.T) {
+func TestValidateTransactions_AllowMissingVerdicts_Passes(t *testing.T) {
+	for _, failOpen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fail_open=%t", failOpen), func(t *testing.T) {
+			txs := []*types.Transaction{createSignedTestTransaction(t), createSignedTestTransaction(t)}
+			mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
+				return map[string]bool{txs[0].Hash().Hex(): false}, nil
+			}
+
+			counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_allowed")
+			before := testutil.ToFloat64(counter)
+			m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: failOpen, allowMissingVerdicts: true}
+			err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
+			require.NoError(t, err)
+			require.Equal(t, before+1, testutil.ToFloat64(counter))
+		})
+	}
+}
+
+func TestValidateTransactions_AllowMissingVerdicts_UnauthorizedWins(t *testing.T) {
 	txs := []*types.Transaction{createSignedTestTransaction(t), createSignedTestTransaction(t)}
 
 	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
-		// One tx rejected, the other missing: must reject even with fail_open=true.
 		return map[string]bool{txs[0].Hash().Hex(): true}, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
+	rejectedCounter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "rejected")
+	allowedCounter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_allowed")
+	rejectedBefore := testutil.ToFloat64(rejectedCounter)
+	allowedBefore := testutil.ToFloat64(allowedCounter)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true, allowMissingVerdicts: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
 	require.Equal(t, ErrTransactionRejected, err)
+	require.Equal(t, rejectedBefore+1, testutil.ToFloat64(rejectedCounter))
+	require.Equal(t, allowedBefore, testutil.ToFloat64(allowedCounter))
+}
+
+func TestValidateTransactions_AllowMissingVerdicts_ServiceErrorFailClosed(t *testing.T) {
+	tx := createSignedTestTransaction(t)
+
+	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
+		return nil, errors.New("service unavailable")
+	}
+
+	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "error_fail_closed")
+	before := testutil.ToFloat64(counter)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false, allowMissingVerdicts: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
+	require.Equal(t, ErrTransactionRejected, err)
+	require.Equal(t, before+1, testutil.ToFloat64(counter))
 }
 
 func TestValidateTransactions_VerdictHashCaseInsensitive(t *testing.T) {
@@ -203,7 +250,8 @@ func TestValidateTransactions_VerdictHashCaseInsensitive(t *testing.T) {
 		return map[string]bool{"0x" + strings.ToUpper(tx.Hash().Hex()[2:]): false}, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, false)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.NoError(t, err)
 }
 
@@ -221,7 +269,8 @@ func TestValidateTransactions_RejectionLogsSenderForUppercaseHash(t *testing.T) 
 		return map[string]bool{"0x" + strings.ToUpper(tx.Hash().Hex()[2:]): true}, nil
 	}
 
-	err = validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err = m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.Equal(t, ErrTransactionRejected, err)
 
 	var entry map[string]any
@@ -262,7 +311,8 @@ func TestValidateTransactions_MultipleTxs(t *testing.T) {
 	}
 
 	// fail_open=false so a pass here can only come from the verdicts themselves.
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, false)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
 	require.NoError(t, err)
 	require.Equal(t, 1, callCount) // Should be a single batch call now
 }
@@ -282,7 +332,8 @@ func TestValidateTransactions_RejectsUnauthorized(t *testing.T) {
 		}, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
 	require.Error(t, err)
 	require.Equal(t, ErrTransactionRejected, err)
 }
@@ -302,7 +353,8 @@ func TestValidateTransactions_AllowsAuthorized(t *testing.T) {
 		return result, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
 	require.NoError(t, err)
 }
 
@@ -316,7 +368,8 @@ func TestValidateTransactions_TooManyTxs(t *testing.T) {
 		return map[string]bool{}, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "maximum allowed")
 }
@@ -329,7 +382,8 @@ func TestValidateTransactions_ServiceError_AllowsThrough(t *testing.T) {
 	}
 
 	// With failOpen=true, service errors should allow transaction through
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.NoError(t, err)
 }
 
@@ -341,7 +395,8 @@ func TestValidateTransactions_ServiceError_FailClosed(t *testing.T) {
 	}
 
 	// With failOpen=false, service errors should reject transaction
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, false)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false}
+	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.Error(t, err)
 	require.Equal(t, ErrTransactionRejected, err)
 }
@@ -561,7 +616,8 @@ func TestValidateTransactions_CanceledContext(t *testing.T) {
 
 	// Due to fail-open behavior, validation service errors
 	// result in allowing the transaction through, not returning an error
-	err := validateTransactions(ctx, "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, true)
+	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true}
+	err := m.validate(ctx, "eth_sendRawTransaction", []*types.Transaction{tx})
 	require.NoError(t, err) // Transaction is allowed through
 }
 

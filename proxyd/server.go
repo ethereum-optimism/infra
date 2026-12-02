@@ -111,6 +111,7 @@ type Server struct {
 	txValidationMethods      TxValidationMethodSet
 	txValidationClient       *TxValidationClient
 	txValidationFailOpen     bool
+	txValidationAllowMissing bool
 	txFilter                 *TxFilter
 	txMonitor                *TxMonitor
 	isDraining               atomic.Bool
@@ -317,6 +318,7 @@ func NewServer(
 		txValidationMethods:      txValidationMethods,
 		txValidationClient:       txValidationClient,
 		txValidationFailOpen:     txValidationFailOpen,
+		txValidationAllowMissing: txValidationConfig.AllowMissingVerdicts,
 		gracefulShutdownDuration: gracefulShutdownDuration,
 	}
 
@@ -343,10 +345,11 @@ func (s *Server) txFilterModules() []TxFilterModule {
 	})
 	if s.enableTxValidation {
 		modules = append(modules, &txMiddlewareModule{
-			endpoint: s.txValidationEndpoint,
-			fn:       s.txValidationFn,
-			failOpen: s.txValidationFailOpen,
-			methods:  s.txValidationMethods,
+			endpoint:             s.txValidationEndpoint,
+			fn:                   s.txValidationFn,
+			failOpen:             s.txValidationFailOpen,
+			allowMissingVerdicts: s.txValidationAllowMissing,
+			methods:              s.txValidationMethods,
 		})
 	}
 	return modules
