@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/semaphore"
@@ -21,6 +21,21 @@ import (
 func SetLogLevel(logLevel slog.Leveler) {
 	log.SetDefault(log.NewLogger(slog.NewJSONHandler(
 		os.Stdout, &slog.HandlerOptions{Level: logLevel})))
+}
+
+func validateClientIPConfig(config *Config) error {
+	hops := config.RateLimit.XFFTrustedHops
+	if hops != nil && *hops < 0 {
+		return errors.New("xff_trusted_hops in rate_limit must be >= 0")
+	}
+	if hops != nil && config.RateLimit.IPHeaderOverride != "" {
+		return errors.New("xff_trusted_hops in rate_limit cannot be combined with ip_header_override")
+	}
+	// Written so that NaN, which TOML accepts as nan, fails too.
+	if rate := config.Server.RequestLogSampleRate; !(rate >= 0 && rate <= 1) {
+		return errors.New("request_log_sample_rate in server must be between 0 and 1")
+	}
+	return nil
 }
 
 func Start(config *Config) (*Server, func(), error) {
@@ -104,6 +119,10 @@ func Start(config *Config) (*Server, func(), error) {
 	}
 	if config.BatchConfig.ErrorMessage != "" {
 		ErrTooManyBatchRequests.Message = config.BatchConfig.ErrorMessage
+	}
+
+	if err := validateClientIPConfig(config); err != nil {
+		return nil, nil, err
 	}
 
 	if config.SenderRateLimit.Enabled {
@@ -215,6 +234,12 @@ func Start(config *Config) (*Server, func(), error) {
 		}
 		if cfg.MaxRetries != nil {
 			opts = append(opts, WithMaxRetries(*cfg.MaxRetries))
+		}
+		// Must come after WithTLSConfig.
+		if dialTimeoutMs := cfg.DialTimeoutMilliseconds; dialTimeoutMs > 0 {
+			opts = append(opts, WithDialTimeout(millisecondsToDuration(dialTimeoutMs)))
+		} else if dialTimeoutMs := config.BackendOptions.DialTimeoutMilliseconds; dialTimeoutMs > 0 {
+			opts = append(opts, WithDialTimeout(millisecondsToDuration(dialTimeoutMs)))
 		}
 		opts = append(opts, WithProxydIP(os.Getenv("PROXYD_IP")))
 		opts = append(opts, WithSkipIsSyncingCheck(cfg.SkipIsSyncingCheck))
@@ -540,6 +565,7 @@ func Start(config *Config) (*Server, func(), error) {
 		config.InteropValidationConfig.RateLimit,
 		config.Server.EnableRequestLog,
 		config.Server.MaxRequestBodyLogLen,
+		config.Server.RequestLogSampleRate,
 		config.BatchConfig.MaxSize,
 		limiterFactory,
 		config.InteropValidationConfig,
@@ -647,6 +673,11 @@ func Start(config *Config) (*Server, func(), error) {
 						)
 					}
 				}
+				if bgcfg.ConsensusFetchTimeout > 0 {
+					log.Warn("consensus_fetch_timeout has no effect on CL consensus groups; output-root fetches are bounded by the backend timeout",
+						"backend_group", bgName,
+					)
+				}
 			}
 			if bgcfg.ConsensusAsyncHandler == "noop" {
 				copts = append(copts, WithAsyncHandler(NewNoopAsyncHandler()))
@@ -668,6 +699,9 @@ func Start(config *Config) (*Server, func(), error) {
 			}
 			if bgcfg.ConsensusPollerInterval > 0 {
 				copts = append(copts, WithPollerInterval(time.Duration(bgcfg.ConsensusPollerInterval)))
+			}
+			if bgcfg.ConsensusFetchTimeout > 0 {
+				copts = append(copts, WithFetchTimeout(time.Duration(bgcfg.ConsensusFetchTimeout)))
 			}
 			if bgcfg.ConsensusCLSyncThreshold > 0 {
 				copts = append(copts, WithCLSyncThreshold(bgcfg.ConsensusCLSyncThreshold))

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/log"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -208,6 +208,17 @@ var (
 		Help:      "Count of total HTTP response codes.",
 	}, []string{
 		"status_code",
+	})
+
+	// clientIPFallbacksTotal counts requests whose IP header was missing, too
+	// short or unusable under xff_trusted_hops, so the peer address was used.
+	// A steady rate suggests xff_trusted_hops does not match the proxy chain.
+	clientIPFallbacksTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "client_ip_fallbacks_total",
+		Help:      "Count of requests whose client IP fell back to the peer address under xff_trusted_hops.",
+	}, []string{
+		"reason",
 	})
 
 	rpcCallsTotal = promauto.NewCounterVec(prometheus.CounterOpts{

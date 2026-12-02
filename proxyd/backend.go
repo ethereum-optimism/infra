@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"slices"
 	"sort"
@@ -21,8 +22,8 @@ import (
 
 	sw "github.com/ethereum-optimism/infra/proxyd/pkg/avg-sliding-window"
 	interopErrors "github.com/ethereum-optimism/optimism/op-core/interop"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
@@ -479,6 +480,29 @@ func WithTLSConfig(tlsConfig *tls.Config) BackendOpt {
 	}
 }
 
+// WithDialTimeout bounds TCP connect time, so a backend that drops SYNs (e.g. a Service
+// with no endpoints) fails over quickly instead of hanging for Go's 30s dial timeout.
+// Apply after WithTLSConfig so both land on the same transport.
+func WithDialTimeout(timeout time.Duration) BackendOpt {
+	return func(b *Backend) {
+		if timeout <= 0 {
+			return
+		}
+		if b.client.Transport == nil {
+			b.client.Transport = http.DefaultTransport.(*http.Transport).Clone()
+		}
+		t, ok := b.client.Transport.(*http.Transport)
+		if !ok {
+			log.Warn("cannot set dial timeout on non-standard backend transport", "name", b.Name)
+			return
+		}
+		t.DialContext = (&net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
+	}
+}
+
 func WithStrippedTrailingXFF() BackendOpt {
 	return func(b *Backend) {
 		b.stripTrailingXFF = true
@@ -902,7 +926,7 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 
 	xForwardedFor := GetXForwardedFor(ctx)
 	if b.stripTrailingXFF {
-		xForwardedFor = stripXFF(xForwardedFor)
+		xForwardedFor = GetClientIP(ctx)
 	} else if b.proxydIP != "" {
 		xForwardedFor = fmt.Sprintf("%s, %s", xForwardedFor, b.proxydIP)
 	}
@@ -1891,7 +1915,9 @@ func (c *LimitedHTTPClient) DoLimited(req *http.Request) (*http.Response, error)
 			return nil, ErrContextCanceled
 		}
 		tooManyRequestErrorsTotal.WithLabelValues(c.backendName).Inc()
-		return nil, wrapErr(err, ErrTooManyRequests.Message)
+		// Wrap the sentinel too, so doForward keeps this local admission
+		// failure out of the backend's error rate.
+		return nil, fmt.Errorf("%w %w", ErrTooManyRequests, err)
 	}
 	defer c.sem.Release(1)
 	return c.Do(req)
