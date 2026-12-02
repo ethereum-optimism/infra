@@ -36,6 +36,7 @@ const (
 var (
 	ErrRewriteBlockOutOfRange = errors.New("block is out of range")
 	ErrRewriteRangeTooLarge   = errors.New("block range is too large")
+	ErrRewriteMissingParams   = errors.New("missing filter object")
 )
 
 // RewriteTags modifies the request and the response based on block tags
@@ -152,10 +153,16 @@ func rewriteParam(rctx RewriteContext, req *RPCReq, res *RPCRes, pos int, requir
 }
 
 func rewriteRange(rctx RewriteContext, req *RPCReq, res *RPCRes, pos int) (RewriteResult, error) {
+	if len(req.Params) == 0 {
+		return RewriteOverrideError, ErrRewriteMissingParams
+	}
 	var p []map[string]interface{}
 	err := json.Unmarshal(req.Params, &p)
 	if err != nil {
 		return RewriteOverrideError, err
+	}
+	if len(p) <= pos || p[pos] == nil {
+		return RewriteOverrideError, ErrRewriteMissingParams
 	}
 
 	_, hasFrom := p[pos]["fromBlock"]

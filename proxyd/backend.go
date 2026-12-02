@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -1714,6 +1715,18 @@ func (w *WSProxier) releaseRequestSlot() {
 
 func (w *WSProxier) processClientRPC(ctx context.Context, msgType int, req *RPCReq, errC chan error) {
 	defer w.releaseRequestSlot()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error(
+				"panic while processing WS RPC",
+				"method", req.Method,
+				"req_id", GetReqID(ctx),
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			_ = w.writeClientConn(msgType, mustMarshalJSON(NewRPCErrorRes(req.ID, ErrInternal)))
+		}
+	}()
 
 	var res *RPCRes
 	if w.requestProcessor == nil {
@@ -2167,6 +2180,8 @@ func (bg *BackendGroup) OverwriteConsensusResponses(rpcReqs []*RPCReq, overridde
 				res.Error = ErrInvalidParams(
 					fmt.Sprintf("block range greater than %d max", rctx.maxBlockRange),
 				)
+			} else if errors.Is(err, ErrRewriteMissingParams) {
+				res.Error = ErrInvalidParams(err.Error())
 			} else {
 				res.Error = ErrParseErr
 			}

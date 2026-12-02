@@ -819,3 +819,34 @@ func TestRewriteRequest_NonConsensusMode(t *testing.T) {
 		})
 	}
 }
+
+func TestRewriteRangeMissingFilter(t *testing.T) {
+	ctxs := map[string]RewriteContext{
+		"consensus":       {latest: hexutil.Uint64(100), consensusMode: true},
+		"max_block_range": {latest: hexutil.Uint64(100), maxBlockRange: 1000},
+	}
+	params := map[string]json.RawMessage{
+		"empty array": json.RawMessage(`[]`),
+		"null":        json.RawMessage(`null`),
+		"omitted":     nil,
+		"null filter": json.RawMessage(`[null]`),
+	}
+	for _, method := range []string{"eth_getLogs", "eth_newFilter"} {
+		for cname, rctx := range ctxs {
+			for pname, p := range params {
+				t.Run(method+"/"+cname+"/"+pname, func(t *testing.T) {
+					req := &RPCReq{Method: method, Params: p}
+					var (
+						result RewriteResult
+						err    error
+					)
+					require.NotPanics(t, func() {
+						result, err = RewriteRequest(rctx, req, nil)
+					})
+					require.Equal(t, RewriteOverrideError, result)
+					require.ErrorIs(t, err, ErrRewriteMissingParams)
+				})
+			}
+		}
+	}
+}
