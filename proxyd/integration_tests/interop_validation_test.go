@@ -1238,3 +1238,47 @@ func TestInteropValidation_FailClosedWithNoUrls(t *testing.T) {
 		"interop tx must be rejected fail-closed when no interop-filter urls are configured")
 	require.Equal(t, 1, len(goodBackend.requests), "rejected interop tx must not be forwarded to the backend")
 }
+
+// With no limit configured, proxyd forwards at most 192 access-list keys: 64 accesses of up to
+// three keys, the per-transaction limit op-reth and op-interop-filter apply.
+func TestInteropValidation_DefaultAccessListSizeLimit(t *testing.T) {
+	goodBackend := NewMockBackend(SingleResponseHandler(200, dummyHealthyRes))
+	defer goodBackend.Close()
+	require.NoError(t, os.Setenv("GOOD_BACKEND_RPC_URL", goodBackend.URL()))
+
+	validatingBackend := NewMockBackend(SingleResponseHandler(200, dummyHealthyRes))
+	defer validatingBackend.Close()
+
+	config := ReadConfig("interop_validation")
+	config.SenderRateLimit.Limit = math.MaxInt
+	config.InteropValidationConfig.AccessListSizeLimit = 0
+	config.InteropValidationConfig.Urls = []string{validatingBackend.URL()}
+
+	_, shutdown, err := proxyd.Start(config)
+	require.NoError(t, err)
+	defer shutdown()
+	client := NewProxydClient("http://127.0.0.1:8545")
+
+	send := func(keys int) (int, string) {
+		tx := fakeTxBuilder(func(tx *types.AccessListTx) {
+			access := tx.AccessList[0].StorageKeys // one valid access: lookup + checksum
+			var storageKeys []common.Hash
+			for len(storageKeys) < keys {
+				storageKeys = append(storageKeys, access...)
+			}
+			tx.AccessList[0].StorageKeys = storageKeys[:keys]
+		})
+		params, err := convertTxToReqParams(tx)
+		require.NoError(t, err)
+		resp, code, err := client.SendRequest(makeSendRawTransaction(params))
+		require.NoError(t, err)
+		return code, string(resp)
+	}
+
+	code, _ := send(192)
+	require.Equal(t, 200, code)
+
+	code, resp := send(194)
+	require.Equal(t, 413, code)
+	require.Contains(t, resp, "access list out of bounds")
+}

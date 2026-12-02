@@ -60,7 +60,7 @@ const (
 	maxRateLimitTrackerKeys                         = 50_000
 	defaultInteropValidationStrategy                = AgreementStrategy
 	defaultInteropReqSizeLimit                      = 128 * opt.KiB
-	defaultInteropAccessListSizeLimit               = 1000
+	defaultInteropAccessListSizeLimit               = 192 // 64 accesses x 3 keys: op-reth's and op-interop-filter's limit
 	defaultInteropLoadBalancingUnhealthinessTimeout = 10 * time.Second
 )
 
