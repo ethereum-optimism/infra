@@ -18,3 +18,6 @@ max_block_range = 100
 eth_getLogs = "main"
 eth_newFilter = "main"
 eth_chainId = "main"
+eth_blockNumber = "main"
+eth_getBalance = "main"
+eth_getBlockByNumber = "main"
