@@ -11,6 +11,7 @@
 
 ### Patch Changes
 
+- A backend group with `max_block_range` and no consensus poller now only checks `eth_getLogs` and `eth_newFilter` and forwards other methods unchanged. Before, `eth_blockNumber` returned `0x0`, state reads at `latest` were sent for block 0, state reads at a block number failed with `block is out of range`, and block reads at `latest` were rejected.
 - Consensus mode answers out-of-range `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getProof` and `eth_call` with a `-32001 block not found` error instead of a zero value, and an `eth_getLogs` or `eth_newFilter` range past the consensus head with `-32602 block range extends beyond current head block` instead of `[]` (`null` for `eth_newFilter`).
 - Treat a `null` element in a backend's batch response as a bad response instead of panicking with a nil pointer dereference, which crashed the whole process.
 - Consensus HA: a leader that fails to read or extend its Redis lock now steps down even when releasing the lock also fails (e.g. another node already took it). Previously it kept believing it was leader, stopped following the shared state, and served a frozen block head indefinitely.
