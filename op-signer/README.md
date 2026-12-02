@@ -70,6 +70,17 @@ You can use the following command to generate such a key:
 openssl ecparam -name secp256k1 -genkey -noout -param_enc explicit -out "ec_private.pem"
 ```
 
+### KMS per-attempt timeout
+
+A single KMS call can stall on one slow KMS backend while other calls stay fast. By default `op-signer` has no timeout of its own, so a stalled call holds the request until the client gives up.
+
+Set `--kms.attempt-timeout` (`OP_SIGNER_KMS_ATTEMPT_TIMEOUT`) to give each KMS attempt its own timeout. When an attempt times out and the client still waits, `op-signer` starts a new attempt, up to `--kms.max-attempts` (`OP_SIGNER_KMS_MAX_ATTEMPTS`, default 3). Other errors are not retried.
+
+- The default is `0`, which keeps the old behavior.
+- Keep `attempt-timeout × max-attempts` below the client's request timeout. For block signing, the client cancels at 5 s, so `1s` with 3 attempts fits.
+- Choose a timeout well above the normal KMS latency of the key, or normal calls are cancelled and retried.
+- The metric `signer_kms_attempt_timeouts_total{operation, result}` counts timed-out attempts. `result="retried"` means a new attempt started, `result="exhausted"` means it was the last attempt.
+
 ## Message signing
 
 The `opsigner_signMessage` JSON-RPC method signs arbitrary messages for clients configured with

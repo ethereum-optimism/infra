@@ -96,6 +96,7 @@ func (s *SignerApp) initMetrics(cfg *Config) error {
 	registry.MustRegister(service.MetricSignTransactionTotal)
 	registry.MustRegister(service.MetricSignBlockPayloadTotal)
 	registry.MustRegister(service.MetricSignMessageTotal)
+	registry.MustRegister(provider.MetricKMSAttemptTimeoutsTotal)
 	s.registry = registry // some things require metrics registry
 
 	if !cfg.MetricsConfig.Enabled {
@@ -166,7 +167,10 @@ func (s *SignerApp) initRPC(cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("failed to read provider config: %w", err)
 	}
-	s.signer, err = service.NewSignerService(s.log, providerCfg)
+	if cfg.KMSRetry.Enabled() {
+		s.log.Info("KMS per-attempt timeout enabled", "attempt_timeout", cfg.KMSRetry.AttemptTimeout, "max_attempts", cfg.KMSRetry.MaxAttempts)
+	}
+	s.signer, err = service.NewSignerService(s.log, providerCfg, cfg.KMSRetry)
 	if err != nil {
 		return fmt.Errorf("failed to create signer service: %w", err)
 	}
