@@ -276,14 +276,6 @@ func validateTransactions(
 	start := time.Now()
 	validationResults, validationErr := validationFn(ctx, endpoint, payload)
 	duration := time.Since(start)
-	// The validation service leaves out of its response any transaction it
-	// could not parse, so a missing verdict means that transaction was never
-	// screened. Treat it like a service error so fail_open decides, rather than
-	// letting it pass silently. A definitive rejection of another transaction in
-	// the same request still wins and is handled below.
-	if validationErr == nil && !hasUnauthorized(validationResults) {
-		validationErr = missingVerdictsErr(txsWithSenders, validationResults)
-	}
 	if validationErr != nil {
 		if failOpen {
 			log.Warn("tx validation service error, allowing transactions through (fail_open=true)",
@@ -307,7 +299,8 @@ func validateTransactions(
 		return ErrTransactionRejected // the fail_closed behaviour is about rejecting the transaction
 	}
 
-	for txHash, isUnauthorized := range validationResults {
+	verdicts := normalizeVerdicts(validationResults)
+	for txHash, isUnauthorized := range verdicts {
 		if isUnauthorized {
 			txData := txsWithSenders[txHash]
 			log.Info("transaction rejected by validation middleware",
@@ -322,6 +315,36 @@ func validateTransactions(
 			return ErrTransactionRejected
 		}
 	}
+
+	// The validation service leaves out of its response any transaction it
+	// could not parse, so a missing verdict means that transaction was never
+	// screened. fail_open decides, as for a service error, rather than letting
+	// it pass silently.
+	if missing := missingVerdicts(txsWithSenders, verdicts); len(missing) > 0 {
+		if failOpen {
+			log.Warn("tx validation response missing verdicts, allowing transactions through (fail_open=true)",
+				"req_id", GetReqID(ctx),
+				"method", method,
+				"missing_tx_hashes", strings.Join(missing, ","),
+				"missing_count", len(missing),
+				"tx_count", len(txs),
+				"duration", duration,
+			)
+			txValidationResultsTotal.WithLabelValues(method, "missing_verdict_fail_open").Inc()
+			return nil
+		}
+		log.Warn("tx validation response missing verdicts, rejecting transactions (fail_open=false)",
+			"req_id", GetReqID(ctx),
+			"method", method,
+			"missing_tx_hashes", strings.Join(missing, ","),
+			"missing_count", len(missing),
+			"tx_count", len(txs),
+			"duration", duration,
+		)
+		txValidationResultsTotal.WithLabelValues(method, "missing_verdict_fail_closed").Inc()
+		return ErrTransactionRejected
+	}
+
 	log.Info("transactions passed validation middleware",
 		"req_id", GetReqID(ctx),
 		"method", method,
@@ -332,37 +355,29 @@ func validateTransactions(
 	return nil
 }
 
-// hasUnauthorized reports whether any transaction in the response is marked
-// unauthorized.
-func hasUnauthorized(verdicts map[string]bool) bool {
-	for _, isUnauthorized := range verdicts {
-		if isUnauthorized {
-			return true
-		}
+// normalizeVerdicts lowercases the tx hashes in a validation response so they
+// match the lowercase keys built by buildTxsWithSenders.
+// If two hashes collide after lowercasing, an unauthorized verdict wins.
+func normalizeVerdicts(verdicts map[string]bool) map[string]bool {
+	normalized := make(map[string]bool, len(verdicts))
+	for txHash, isUnauthorized := range verdicts {
+		key := strings.ToLower(txHash)
+		normalized[key] = normalized[key] || isUnauthorized
 	}
-	return false
+	return normalized
 }
 
-// missingVerdictsErr returns an error listing the transactions the validation
-// service returned no verdict for, or nil if every transaction has one. Hashes
-// are compared case-insensitively.
-func missingVerdictsErr(txs map[string]TransactionWithFrom, verdicts map[string]bool) error {
-	seen := make(map[string]struct{}, len(verdicts))
-	for txHash := range verdicts {
-		seen[strings.ToLower(txHash)] = struct{}{}
-	}
+// missingVerdicts returns the sorted hashes of the transactions that have no
+// verdict in the normalized validation response.
+func missingVerdicts(txs map[string]TransactionWithFrom, verdicts map[string]bool) []string {
 	var missing []string
 	for txHash := range txs {
-		if _, ok := seen[strings.ToLower(txHash)]; !ok {
+		if _, ok := verdicts[txHash]; !ok {
 			missing = append(missing, txHash)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
-	}
 	sort.Strings(missing)
-	return fmt.Errorf("validation response has no verdict for %d of %d transactions: %s",
-		len(missing), len(txs), strings.Join(missing, ","))
+	return missing
 }
 
 // buildTxsWithSenders builds a map of tx hashes to TransactionWithFrom objects.
@@ -392,7 +407,8 @@ func buildTxsWithSenders(ctx context.Context, txs []*types.Transaction) (map[str
 		// This is necessary because types.Transaction.MarshalJSON() does not include
 		// the sender address - it must be derived via ecrecover from the signature.
 		txMap["from"] = from.Hex()
-		result[tx.Hash().Hex()] = txMap
+		// Keys must be lowercase to match the output of normalizeVerdicts.
+		result[strings.ToLower(tx.Hash().Hex())] = txMap
 	}
 	return result, nil
 }

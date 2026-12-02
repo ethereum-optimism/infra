@@ -304,7 +304,8 @@ func TestTxFilter_Middleware_RespectsMethodConfig(t *testing.T) {
 	goodFilter := NewMockBackend(SingleResponseHandler(200, dummyHealthyRes))
 	defer goodFilter.Close()
 
-	// Middleware that rejects everything it sees.
+	// The test only checks that this middleware is never called, so its
+	// response doesn't matter.
 	middleware := NewMockBackend(SingleResponseHandler(200, `{"unauthorized":{}}`))
 	defer middleware.Close()
 

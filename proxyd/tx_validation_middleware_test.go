@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -151,8 +152,11 @@ func TestValidateTransactions_MissingVerdict_FailOpen(t *testing.T) {
 		return map[string]bool{txs[0].Hash().Hex(): false}, nil
 	}
 
+	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_fail_open")
+	before := testutil.ToFloat64(counter)
 	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
 	require.NoError(t, err)
+	require.Equal(t, before+1, testutil.ToFloat64(counter))
 }
 
 func TestValidateTransactions_MissingVerdict_FailClosed(t *testing.T) {
@@ -162,8 +166,11 @@ func TestValidateTransactions_MissingVerdict_FailClosed(t *testing.T) {
 		return map[string]bool{txs[0].Hash().Hex(): false}, nil
 	}
 
+	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_fail_closed")
+	before := testutil.ToFloat64(counter)
 	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, false)
 	require.Equal(t, ErrTransactionRejected, err)
+	require.Equal(t, before+1, testutil.ToFloat64(counter))
 }
 
 func TestValidateTransactions_EmptyResponse_FailClosed(t *testing.T) {
@@ -200,6 +207,34 @@ func TestValidateTransactions_VerdictHashCaseInsensitive(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestValidateTransactions_RejectionLogsSenderForUppercaseHash(t *testing.T) {
+	var logBuf bytes.Buffer
+	prev := log.Root()
+	log.SetDefault(log.NewLogger(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { log.SetDefault(prev) })
+
+	tx := createSignedTestTransaction(t)
+	from, err := getSender(tx)
+	require.NoError(t, err)
+
+	mockValidation := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
+		return map[string]bool{"0x" + strings.ToUpper(tx.Hash().Hex()[2:]): true}, nil
+	}
+
+	err = validateTransactions(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx}, "http://test", mockValidation, true)
+	require.Equal(t, ErrTransactionRejected, err)
+
+	var entry map[string]any
+	for _, line := range bytes.Split(logBuf.Bytes(), []byte("\n")) {
+		var e map[string]any
+		if json.Unmarshal(line, &e) == nil && e["msg"] == "transaction rejected by validation middleware" {
+			entry = e
+		}
+	}
+	require.NotNil(t, entry, "missing rejection log; got logs:\n%s", logBuf.String())
+	require.Equal(t, from.Hex(), entry["from"])
+}
+
 func TestValidateTransactions_MultipleTxs(t *testing.T) {
 	txs := make([]*types.Transaction, 3)
 	for i := 0; i < 3; i++ {
@@ -217,14 +252,17 @@ func TestValidateTransactions_MultipleTxs(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, request.Txs, 3)
 		// Verify each tx has "from" at the same level as other fields
-		for _, txData := range request.Txs {
+		verdicts := make(map[string]bool, len(request.Txs))
+		for txHash, txData := range request.Txs {
 			require.NotEmpty(t, txData["from"])
 			require.NotNil(t, txData["nonce"])
+			verdicts[txHash] = false
 		}
-		return map[string]bool{}, nil
+		return verdicts, nil
 	}
 
-	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, true)
+	// fail_open=false so a pass here can only come from the verdicts themselves.
+	err := validateTransactions(context.Background(), "eth_sendRawTransaction", txs, "http://test", mockValidation, false)
 	require.NoError(t, err)
 	require.Equal(t, 1, callCount) // Should be a single batch call now
 }
