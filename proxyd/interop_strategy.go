@@ -86,15 +86,8 @@ func (s *commonInteropStrategy) preflightChecksAndCleanupAccessList(ctx context.
 		)
 		return nil, false, interopErrors.ErrNoRPCSource
 	}
-	var err error
-	if s.validateAndDeduplicateInteropAccessList {
-		interopAccessList, err = validateAndDeduplicateInteropAccessList(interopAccessList)
-		if err != nil {
-			log.Error("error validating and deduplicating interop access list", "req_id", GetReqID(ctx), "error", err)
-			return nil, false, ParseInteropError(fmt.Errorf("failed to read data: %w", err))
-		}
-	}
-
+	// Limit the list as received: the backend gets the signed transaction unchanged, so
+	// deduplicating first would let repeats past the limit.
 	if s.accessListSizeLimit > 0 {
 		if len(interopAccessList) > s.accessListSizeLimit {
 			log.Error(
@@ -104,6 +97,15 @@ func (s *commonInteropStrategy) preflightChecksAndCleanupAccessList(ctx context.
 				"max_size", s.accessListSizeLimit,
 			)
 			return nil, false, ErrInteropAccessListOutOfBounds
+		}
+	}
+
+	var err error
+	if s.validateAndDeduplicateInteropAccessList {
+		interopAccessList, err = validateAndDeduplicateInteropAccessList(interopAccessList)
+		if err != nil {
+			log.Error("error validating and deduplicating interop access list", "req_id", GetReqID(ctx), "error", err)
+			return nil, false, ParseInteropError(fmt.Errorf("failed to read data: %w", err))
 		}
 	}
 
