@@ -331,3 +331,49 @@ func TestTxFilter_Middleware_RespectsMethodConfig(t *testing.T) {
 	require.Empty(t, middleware.Requests(), "middleware must not be consulted for a non-configured method")
 	require.NotEmpty(t, goodBackend.Requests())
 }
+
+// TestTxValidationMiddleware_MissingVerdicts proves that a transaction the
+// validation service returned no verdict for is rejected with the default
+// config, although fail_open keeps its default (true), and is forwarded when
+// allow_missing_verdicts is set.
+func TestTxValidationMiddleware_MissingVerdicts(t *testing.T) {
+	for _, allowMissingVerdicts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allow_missing_verdicts=%t", allowMissingVerdicts), func(t *testing.T) {
+			goodBackend := NewMockBackend(SingleResponseHandler(200, dummyHealthyRes))
+			defer goodBackend.Close()
+			require.NoError(t, os.Setenv("GOOD_BACKEND_RPC_URL", goodBackend.URL()))
+
+			middleware := NewMockBackend(SingleResponseHandler(200, `{"unauthorized":{}}`))
+			defer middleware.Close()
+
+			config := ReadConfig("tx_validation_middleware")
+			require.Nil(t, config.TxValidationMiddlewareConfig.FailOpen)
+			require.False(t, config.TxValidationMiddlewareConfig.AllowMissingVerdicts)
+			config.TxValidationMiddlewareConfig.Endpoint = middleware.URL()
+			config.TxValidationMiddlewareConfig.AllowMissingVerdicts = allowMissingVerdicts
+
+			shutdown := startFilterProxyd(t, config)
+			defer shutdown()
+
+			client := NewProxydClient("http://127.0.0.1:8545")
+			body, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "eth_sendRawTransaction",
+				"params":  []any{txHex(t, filterPlainTx(t, newSigner(t), filterChainID, 0))},
+				"id":      1,
+			})
+			require.NoError(t, err)
+			resp, code, err := client.SendRequest(body)
+			require.NoError(t, err)
+			require.NotEmpty(t, middleware.Requests())
+			if allowMissingVerdicts {
+				require.Equal(t, 200, code, "missing verdict must be allowed: %s", string(resp))
+				require.NotEmpty(t, goodBackend.Requests(), "allowed tx must reach the backend")
+			} else {
+				require.Equal(t, 400, code, "missing verdict must be rejected: %s", string(resp))
+				require.Contains(t, string(resp), proxyd.ErrTransactionRejected.Message)
+				require.Empty(t, goodBackend.Requests(), "rejected tx must not reach the backend")
+			}
+		})
+	}
+}

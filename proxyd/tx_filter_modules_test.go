@@ -2,6 +2,7 @@ package proxyd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"testing"
@@ -204,7 +205,15 @@ func TestTxMiddlewareModule_RespectsMethodConfig(t *testing.T) {
 	called := false
 	fn := func(ctx context.Context, endpoint string, payload []byte) (map[string]bool, error) {
 		called = true
-		return map[string]bool{}, nil
+		var request txValidationRequest
+		if err := json.Unmarshal(payload, &request); err != nil {
+			return nil, err
+		}
+		verdicts := make(map[string]bool, len(request.Txs))
+		for txHash := range request.Txs {
+			verdicts[txHash] = false
+		}
+		return verdicts, nil
 	}
 	methods := NewTxValidationMethodSet([]string{"eth_sendRawTransaction"})
 	m := &txMiddlewareModule{endpoint: "http://test", fn: fn, failOpen: true, methods: methods}
