@@ -38,12 +38,13 @@ type OpsignerService struct {
 	provider provider.SignatureProvider
 }
 
-func NewSignerService(logger log.Logger, config provider.ProviderConfig) (*SignerService, error) {
-	provider, err := provider.NewSignatureProvider(logger, config.ProviderType, config)
+func NewSignerService(logger log.Logger, config provider.ProviderConfig, retry provider.RetryConfig) (*SignerService, error) {
+	signatureProvider, err := provider.NewSignatureProvider(logger, config.ProviderType, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create signature provider: %w", err)
 	}
-	return NewSignerServiceWithProvider(logger, config, provider), nil
+	signatureProvider = provider.WithRetry(logger, signatureProvider, retry)
+	return NewSignerServiceWithProvider(logger, config, signatureProvider), nil
 }
 
 func NewSignerServiceWithProvider(
