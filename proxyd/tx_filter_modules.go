@@ -140,12 +140,13 @@ func (m *interopModule) Apply(ctx context.Context, sub *TxSubmission) error {
 
 // txMiddlewareModule applies the configurable transaction-validation
 // middleware. It honors the configurable per-method opt-out and the
-// fail-open policy, delegating to validateTransactions.
+// fail_open and allow_missing_verdicts settings, delegating to validate.
 type txMiddlewareModule struct {
-	endpoint string
-	fn       TxValidationFunc
-	failOpen bool
-	methods  TxValidationMethodSet
+	endpoint             string
+	fn                   TxValidationFunc
+	failOpen             bool
+	allowMissingVerdicts bool
+	methods              TxValidationMethodSet
 }
 
 func (m *txMiddlewareModule) Name() string { return "tx_middleware" }
@@ -154,5 +155,5 @@ func (m *txMiddlewareModule) Apply(ctx context.Context, sub *TxSubmission) error
 	if !m.methods.Contains(sub.Method) {
 		return nil
 	}
-	return validateTransactions(ctx, sub.Method, sub.Txs, m.endpoint, m.fn, m.failOpen)
+	return m.validate(ctx, sub.Method, sub.Txs)
 }

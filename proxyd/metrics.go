@@ -123,7 +123,7 @@ var (
 	txValidationResultsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "tx_validation_results_total",
-		Help:      "Count of tx validation middleware checks by method and result (passed, rejected, error_fail_open, error_fail_closed, invalid, internal_error).",
+		Help:      "Count of tx validation middleware checks by method and result (passed, rejected, error_fail_open, error_fail_closed, missing_verdict_rejected, missing_verdict_allowed, invalid, internal_error).",
 	}, []string{
 		"method",
 		"result",
