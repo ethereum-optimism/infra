@@ -426,6 +426,11 @@ func Start(config *Config) (*Server, func(), error) {
 			maxBlockRange = bg.MaxBlockRange
 		}
 
+		multicallTimeout, err := bg.effectiveMulticallTimeout(bgName)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		backendGroups[bgName] = &BackendGroup{
 			Name:                   bgName,
 			Backends:               backends,
@@ -433,6 +438,7 @@ func Start(config *Config) (*Server, func(), error) {
 			FallbackBackends:       fallbackBackends,
 			routingStrategy:        bg.RoutingStrategy,
 			multicallRPCErrorCheck: bg.MulticallRPCErrorCheck,
+			multicallTimeout:       multicallTimeout,
 			maxBlockRange:          maxBlockRange,
 		}
 	}
@@ -650,6 +656,14 @@ func Start(config *Config) (*Server, func(), error) {
 		}
 
 		log.Info("configuring routing strategy for backend_group", "name", bgName, "routing_strategy", bgcfg.RoutingStrategy)
+
+		if bgcfg.RoutingStrategy == MulticallRoutingStrategy {
+			log.Info("configured multicall backend_group",
+				"name", bgName,
+				"multicall_rpc_error_check", bg.multicallRPCErrorCheck,
+				"multicall_timeout", bg.multicallTimeout,
+			)
+		}
 
 		if bgcfg.RoutingStrategy == ConsensusAwareRoutingStrategy || bgcfg.RoutingStrategy == ConsensusAwareCLRoutingStrategy {
 			log.Info("creating poller for consensus aware backend_group",

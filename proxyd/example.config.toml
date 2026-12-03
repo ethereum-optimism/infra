@@ -126,6 +126,18 @@ backends = ["infura"]
 [backend_groups.alchemy]
 backends = ["alchemy"]
 
+# Multicall sends each eth_sendRawTransaction to every healthy backend in the group
+# (all backends if none are healthy) and returns the first successful reply.
+# [backend_groups.tx]
+# backends = ["infura", "alchemy"]
+# routing_strategy = "multicall"
+# Treat JSON-RPC error replies (e.g. "already known") as non-final and keep waiting
+# for a successful reply from another backend, default false
+# multicall_rpc_error_check = true
+# Once this elapses, return an RPC error reply that has already arrived instead of
+# waiting for the remaining backends. Backend calls are not cancelled. Default 2s, "0s" disables
+# multicall_timeout = "2s"
+
 # If the authentication group below is in the config,
 # proxyd will only accept authenticated requests.
 [authentication]

@@ -1127,6 +1127,7 @@ type BackendGroup struct {
 	FallbackBackends       map[string]bool
 	routingStrategy        RoutingStrategy
 	multicallRPCErrorCheck bool
+	multicallTimeout       time.Duration
 	maxBlockRange          uint64
 }
 
@@ -1247,9 +1248,11 @@ func (bg *BackendGroup) ExecuteMulticall(ctx context.Context, rpcReqs []*RPCReq,
 		"req_id", GetReqID(bgCtx),
 		"auth", GetAuthCtx(bgCtx),
 	)
+	backends := bg.multicallBackends(bgCtx)
 	var wg sync.WaitGroup
-	ch := make(chan *multicallTuple, len(bg.Backends))
-	for _, backend := range bg.Backends {
+	// buffered so senders never block once a reply has been returned
+	ch := make(chan *multicallTuple, len(backends))
+	for _, backend := range backends {
 		wg.Add(1)
 		go bg.MulticallRequest(backend, rpcReqs, &wg, bgCtx, ch, source)
 	}
@@ -1269,6 +1272,36 @@ func (bg *BackendGroup) ExecuteMulticall(ctx context.Context, rpcReqs []*RPCReq,
 		RecordUnserviceableRequest(bgCtx, source)
 	}
 	return resp
+}
+
+// multicallBackends returns the healthy backends of the group, or all of them
+// if none are healthy, so a transaction is never dropped.
+func (bg *BackendGroup) multicallBackends(ctx context.Context) []*Backend {
+	healthy := make([]*Backend, 0, len(bg.Backends))
+	var unhealthy []*Backend
+	for _, be := range bg.Backends {
+		if be.IsHealthy() {
+			healthy = append(healthy, be)
+		} else {
+			unhealthy = append(unhealthy, be)
+		}
+	}
+	if len(healthy) == 0 {
+		log.Warn("no healthy multicall backends, sending to all",
+			"req_id", GetReqID(ctx),
+			"auth", GetAuthCtx(ctx),
+		)
+		return bg.Backends
+	}
+	for _, be := range unhealthy {
+		log.Warn("skipping unhealthy multicall backend",
+			"req_id", GetReqID(ctx),
+			"auth", GetAuthCtx(ctx),
+			"backend", be.Name,
+		)
+		RecordBackendGroupMulticallSkipped(bg, be.Name)
+	}
+	return healthy
 }
 
 func (bg *BackendGroup) MulticallRequest(backend *Backend, rpcReqs []*RPCReq, wg *sync.WaitGroup, ctx context.Context, ch chan *multicallTuple, source string) {
@@ -1318,8 +1351,43 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 	allBackendsUnserviceable := true
 	var finalResp *BackendGroupRPCResponse
 	i := 0
+
+	// The timeout only bounds how long the client waits for an RPC-level reply;
+	// it never turns a transport error into an early return, since the tx may
+	// still be accepted by a slower backend.
+	var timeoutC <-chan time.Time
+	if bg.multicallTimeout > 0 {
+		t := time.NewTimer(bg.multicallTimeout)
+		defer t.Stop()
+		timeoutC = t.C
+	}
+	timedOut := false
+
 	for {
-		multicallResp, ok := <-ch
+		var multicallResp *multicallTuple
+		var ok bool
+		select {
+		case <-timeoutC:
+			timeoutC = nil
+			timedOut = true
+			RecordBackendGroupMulticallTimeout(bg)
+			if finalResp != nil && finalResp.error == nil {
+				log.Warn("multicall timeout reached, returning RPC error reply",
+					"req_id", GetReqID(ctx),
+					"auth", GetAuthCtx(ctx),
+					"served_by", finalResp.ServedBy,
+					"response_count", i,
+				)
+				return finalResp, false
+			}
+			log.Warn("multicall timeout reached without an RPC-level reply, waiting for the first one",
+				"req_id", GetReqID(ctx),
+				"auth", GetAuthCtx(ctx),
+				"response_count", i,
+			)
+			continue
+		case multicallResp, ok = <-ch:
+		}
 		if !ok {
 			// we didn't reach a successful response until the end of channel, so return the final (negative) response
 			log.Trace("multicall response channel closed",
@@ -1363,6 +1431,15 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 		if bg.multicallRPCErrorCheck && resp.RPCRes[0].IsError() {
 			finalResp = resp
 			allBackendsUnserviceable = false // coz the backend served a response (just an RPC-level error)
+			if timedOut {
+				log.Warn("returning RPC error reply received after multicall timeout",
+					"req_id", GetReqID(ctx),
+					"auth", GetAuthCtx(ctx),
+					"served_by", resp.ServedBy,
+					"backend", backendName,
+				)
+				return finalResp, false
+			}
 			continue
 		}
 
