@@ -138,6 +138,13 @@
           "smoke": {
             "commands": [
               "op-conductor-ops --help"
+            ],
+            "tests": [
+              {
+                "entrypoint": "python3.12",
+                "args": ["-c", "import rich, requests, typer, toml; print('deps-ok')"],
+                "expected_output": "deps-ok"
+              }
             ]
           }
         }
