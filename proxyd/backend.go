@@ -2300,6 +2300,13 @@ func (bg *BackendGroup) OverwriteNonConsensusRequests(rpcReqs []*RPCReq, overrid
 	rewrittenReqs := make([]*RPCReq, 0, len(rpcReqs))
 
 	for i, req := range rpcReqs {
+		// Without consensus tracking proxyd does not know the chain head, so
+		// only the log range methods that max_block_range limits are checked.
+		// Everything else is forwarded as-is.
+		if req.Method != "eth_getLogs" && req.Method != "eth_newFilter" {
+			rewrittenReqs = append(rewrittenReqs, req)
+			continue
+		}
 		res := RPCRes{JSONRPC: JSONRPCVersion, ID: req.ID}
 		result, err := RewriteTags(rctx, req, &res)
 		switch result {

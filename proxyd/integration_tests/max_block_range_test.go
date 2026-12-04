@@ -145,4 +145,46 @@ func TestMaxBlockRangeWithoutConsensus(t *testing.T) {
 		require.Equal(t, 400, code)
 		require.Contains(t, string(res), "block tags (latest/pending/safe/finalized) are not allowed")
 	})
+
+	// max_block_range only limits eth_getLogs and eth_newFilter. Without a
+	// consensus poller proxyd has no view of the chain head, so other methods
+	// must reach the backend unchanged.
+	t.Run("eth_blockNumber is forwarded - no consensus", func(t *testing.T) {
+		goodBackend.Reset()
+		body := `{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}`
+		res, code, err := client.SendRequest([]byte(body))
+		require.NoError(t, err)
+		require.Equal(t, 200, code)
+		require.NotContains(t, string(res), `"result":"0x0"`)
+		require.Len(t, goodBackend.Requests(), 1)
+	})
+
+	t.Run("eth_getBalance at latest is forwarded unchanged - no consensus", func(t *testing.T) {
+		goodBackend.Reset()
+		body := `{"jsonrpc":"2.0","method":"eth_getBalance","params":["0x0000000000000000000000000000000000000001","latest"],"id":1}`
+		_, code, err := client.SendRequest([]byte(body))
+		require.NoError(t, err)
+		require.Equal(t, 200, code)
+		reqs := goodBackend.Requests()
+		require.Len(t, reqs, 1)
+		require.Contains(t, string(reqs[0].Body), `"latest"`)
+	})
+
+	t.Run("eth_getBalance at a block number is forwarded - no consensus", func(t *testing.T) {
+		goodBackend.Reset()
+		body := `{"jsonrpc":"2.0","method":"eth_getBalance","params":["0x0000000000000000000000000000000000000001","0x10"],"id":1}`
+		res, code, err := client.SendRequest([]byte(body))
+		require.NoError(t, err)
+		require.Equal(t, 200, code, string(res))
+		require.Len(t, goodBackend.Requests(), 1)
+	})
+
+	t.Run("eth_getBlockByNumber latest is forwarded - no consensus", func(t *testing.T) {
+		goodBackend.Reset()
+		body := `{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["latest",false],"id":1}`
+		res, code, err := client.SendRequest([]byte(body))
+		require.NoError(t, err)
+		require.Equal(t, 200, code, string(res))
+		require.Len(t, goodBackend.Requests(), 1)
+	})
 }
