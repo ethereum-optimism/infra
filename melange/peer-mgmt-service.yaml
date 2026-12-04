@@ -2,7 +2,7 @@ package:
   name: peer-mgmt-service
   version: "0.0.0"
   epoch: 0
-  description: peer-mgmt-service: OP Stack peer management service
+  description: "peer-mgmt-service: OP Stack peer management service"
   copyright:
     - license: MIT
 
