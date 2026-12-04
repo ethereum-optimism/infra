@@ -1266,7 +1266,7 @@ func (bg *BackendGroup) ExecuteMulticall(ctx context.Context, rpcReqs []*RPCReq,
 		close(ch)
 	}()
 
-	resp, unserviceable := bg.ProcessMulticallResponses(ch, bgCtx)
+	resp, unserviceable := bg.ProcessMulticallResponses(ch, bgCtx, len(backends))
 	// resp.error != nil is kinda redundant (but still kept it as a fail safe) as unserviceable can only be true for a negative response
 	if resp.error != nil && unserviceable {
 		RecordUnserviceableRequest(bgCtx, source)
@@ -1351,7 +1351,7 @@ func (bg *BackendGroup) MulticallRequest(backend *Backend, rpcReqs []*RPCReq, wg
 	}
 }
 
-func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx context.Context) (resp *BackendGroupRPCResponse, unserviceable bool) {
+func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx context.Context, dispatched int) (resp *BackendGroupRPCResponse, unserviceable bool) {
 	allBackendsUnserviceable := true
 	var finalResp *BackendGroupRPCResponse
 	i := 0
@@ -1375,10 +1375,13 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 			timeoutC = nil
 			timedOut = true
 			// The timeout metric is only recorded where the timeout cuts the wait
-			// short, not whenever the timer fires: a request can still end with a
-			// successful reply after the timer, exactly as it would without one.
+			// short, i.e. an RPC error reply is returned while other replies are
+			// still pending. A request can still end with a successful reply after
+			// the timer, or with the last reply, exactly as it would without one.
 			if finalResp != nil && finalResp.error == nil {
-				RecordBackendGroupMulticallTimeout(bg)
+				if i < dispatched {
+					RecordBackendGroupMulticallTimeout(bg)
+				}
 				log.Warn("multicall timeout reached, returning RPC error reply",
 					"req_id", GetReqID(ctx),
 					"auth", GetAuthCtx(ctx),
@@ -1439,7 +1442,9 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 			finalResp = resp
 			allBackendsUnserviceable = false // coz the backend served a response (just an RPC-level error)
 			if timedOut {
-				RecordBackendGroupMulticallTimeout(bg)
+				if i < dispatched {
+					RecordBackendGroupMulticallTimeout(bg)
+				}
 				log.Warn("returning RPC error reply received after multicall timeout",
 					"req_id", GetReqID(ctx),
 					"auth", GetAuthCtx(ctx),

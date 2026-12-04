@@ -121,12 +121,15 @@ func TestMulticallTimeoutWaitsForFirstRPCReplyAfterTimeout(t *testing.T) {
 		"c": newMulticallTestServer(t, 2*time.Second, http.StatusOK, multicallAlreadyKnown),
 	}
 	bg := newMulticallTestGroup(100*time.Millisecond, servers, "a", "b", "c")
+	timeouts := backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name)
+	before := testutil.ToFloat64(timeouts)
 
 	resp, elapsed := multicallSendTx(bg)
 
 	requireAlreadyKnown(t, resp)
 	require.GreaterOrEqual(t, elapsed, 400*time.Millisecond)
 	require.Less(t, elapsed, 1500*time.Millisecond, "must return the first reply, not wait for every backend")
+	require.Equal(t, float64(1), testutil.ToFloat64(timeouts)-before)
 }
 
 func TestMulticallTimeoutTransportErrorDoesNotEndWait(t *testing.T) {
@@ -135,15 +138,26 @@ func TestMulticallTimeoutTransportErrorDoesNotEndWait(t *testing.T) {
 		"slow": newMulticallTestServer(t, 400*time.Millisecond, http.StatusOK, multicallAlreadyKnown),
 	}
 	bg := newMulticallTestGroup(100*time.Millisecond, servers, "down", "slow")
-	timeouts := backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name)
-	before := testutil.ToFloat64(timeouts)
 
 	resp, elapsed := multicallSendTx(bg)
 
 	requireAlreadyKnown(t, resp)
 	require.Equal(t, "group/slow", resp.ServedBy)
 	require.GreaterOrEqual(t, elapsed, 400*time.Millisecond)
-	require.Equal(t, float64(1), testutil.ToFloat64(timeouts)-before)
+}
+
+func TestMulticallTimeoutNotRecordedForLastReply(t *testing.T) {
+	servers := map[string]*multicallTestServer{
+		"only": newMulticallTestServer(t, 300*time.Millisecond, http.StatusOK, multicallAlreadyKnown),
+	}
+	bg := newMulticallTestGroup(100*time.Millisecond, servers, "only")
+	timeouts := backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name)
+	before := testutil.ToFloat64(timeouts)
+
+	resp, _ := multicallSendTx(bg)
+
+	requireAlreadyKnown(t, resp)
+	require.Equal(t, before, testutil.ToFloat64(timeouts), "no replies were left to wait for")
 }
 
 func TestMulticallTimeoutNotRecordedForSuccessAfterTimer(t *testing.T) {
