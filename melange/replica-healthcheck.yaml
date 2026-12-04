@@ -2,7 +2,7 @@ package:
   name: replica-healthcheck
   version: "0.0.0"
   epoch: 0
-  description: replica-healthcheck — OP Stack replica health checker
+  description: replica-healthcheck: OP Stack replica health checker
   copyright:
     - license: MIT
 
@@ -15,7 +15,7 @@ environment:
     packages:
       - busybox
       - ca-certificates-bundle
-      - nodejs-22
+      - nodejs-24
       - yarn
       - build-base
 

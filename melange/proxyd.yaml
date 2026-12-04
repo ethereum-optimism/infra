@@ -2,7 +2,7 @@ package:
   name: proxyd
   version: "0.0.0"
   epoch: 0
-  description: proxyd — OP Stack RPC request router and proxy
+  description: proxyd: OP Stack RPC request router and proxy
   copyright:
     - license: MIT
 
@@ -18,8 +18,6 @@ environment:
       - go-1.26
   environment:
     CGO_ENABLED: "1"
-    GITCOMMIT: "melange"
-    GITDATE: "0"
 
 pipeline:
   - uses: go/build
@@ -28,6 +26,6 @@ pipeline:
       packages: ./cmd/proxyd
       output: proxyd
       go-package: go-1.26
-      ldflags: -s -w -X main.GitVersion=${{package.version}} -X main.GitCommit=$GITCOMMIT -X main.GitDate=$GITDATE
+      ldflags: -s -w -X main.GitVersion=${GIT_VERSION} -X main.GitCommit=${GIT_COMMIT} -X main.GitDate=${GIT_DATE}
 
   - uses: strip

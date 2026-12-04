@@ -2,7 +2,7 @@ package:
   name: op-conductor-ops
   version: "0.0.0"
   epoch: 0
-  description: op-conductor-ops — CLI for managing OP Conductor sequencer clusters
+  description: op-conductor-ops: CLI for managing OP Conductor sequencer clusters
   copyright:
     - license: MIT
 

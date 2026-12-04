@@ -2,7 +2,7 @@ package:
   name: peer-mgmt-service
   version: "0.0.0"
   epoch: 0
-  description: peer-mgmt-service — OP Stack peer management service
+  description: peer-mgmt-service: OP Stack peer management service
   copyright:
     - license: MIT
 
@@ -26,7 +26,7 @@ pipeline:
       packages: ./cmd/pms
       output: pms
       go-package: go-1.26
-      ldflags: -s -w
+      ldflags: -s -w -X main.GitVersion=${GIT_VERSION} -X main.GitCommit=${GIT_COMMIT} -X main.GitDate=${GIT_DATE}
 
   - uses: app-compat/install-to-app
     with:

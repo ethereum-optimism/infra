@@ -2,7 +2,7 @@ package:
   name: op-signer
   version: "0.0.0"
   epoch: 0
-  description: op-signer — OP Stack transaction signer
+  description: op-signer: OP Stack transaction signer
   copyright:
     - license: MIT
 
@@ -26,7 +26,7 @@ pipeline:
       packages: ./cmd
       output: op-signer
       go-package: go-1.26
-      ldflags: -s -w
+      ldflags: -s -w -X main.Version=${GIT_VERSION} -X main.GitCommit=${GIT_COMMIT} -X main.GitDate=${GIT_DATE}
 
   - uses: app-compat/install-to-app
     with:
