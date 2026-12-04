@@ -426,9 +426,9 @@ func Start(config *Config) (*Server, func(), error) {
 			maxBlockRange = bg.MaxBlockRange
 		}
 
-		multicallTimeout, err := bg.effectiveMulticallTimeout(bgName)
-		if err != nil {
-			return nil, nil, err
+		multicallTimeout := time.Duration(bg.MulticallTimeout)
+		if multicallTimeout < 0 {
+			return nil, nil, fmt.Errorf("backend group %s: multicall_timeout must be >= 0", bgName)
 		}
 
 		backendGroups[bgName] = &BackendGroup{

@@ -135,7 +135,7 @@ backends = ["alchemy"]
 # for a successful reply from another backend, default false
 # multicall_rpc_error_check = true
 # Once this elapses, return an RPC error reply that has already arrived instead of
-# waiting for the remaining backends. Backend calls are not cancelled. Default 2s, "0s" disables
+# waiting for the remaining backends. Backend calls are not cancelled. Disabled by default
 # multicall_timeout = "2s"
 
 # If the authentication group below is in the config,

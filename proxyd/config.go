@@ -210,19 +210,6 @@ const (
 	FallbackRoutingStrategy         RoutingStrategy = "fallback"
 )
 
-const DefaultMulticallTimeout = 2 * time.Second
-
-func (b *BackendGroupConfig) effectiveMulticallTimeout(bgName string) (time.Duration, error) {
-	if b.MulticallTimeout == nil {
-		return DefaultMulticallTimeout, nil
-	}
-	timeout := time.Duration(*b.MulticallTimeout)
-	if timeout < 0 {
-		return 0, fmt.Errorf("backend group %s: multicall_timeout must be >= 0", bgName)
-	}
-	return timeout, nil
-}
-
 type BackendGroupConfig struct {
 	Backends []string `toml:"backends"`
 
@@ -233,8 +220,8 @@ type BackendGroupConfig struct {
 	MulticallRPCErrorCheck bool `toml:"multicall_rpc_error_check"`
 	// Time after which a multicall returns an RPC-level error reply that has already
 	// arrived instead of waiting for the other backends. Backend calls are not
-	// cancelled. Unset: 2s. "0s" disables.
-	MulticallTimeout *TOMLDuration `toml:"multicall_timeout"`
+	// cancelled. Unset or "0s" disables.
+	MulticallTimeout TOMLDuration `toml:"multicall_timeout"`
 
 	/*
 		Deprecated: Use routing_strategy config to create a consensus_aware proxyd instance

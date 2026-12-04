@@ -179,7 +179,7 @@ func TestMulticallSkipsUnhealthyBackends(t *testing.T) {
 		"b":   newMulticallTestServer(t, 0, http.StatusOK, multicallAlreadyKnown),
 		"bad": newMulticallTestServer(t, 0, http.StatusOK, multicallAlreadyKnown),
 	}
-	bg := newMulticallTestGroup(DefaultMulticallTimeout, servers, "a", "b", "bad")
+	bg := newMulticallTestGroup(0, servers, "a", "b", "bad")
 	makeUnhealthy(bg.Backends[2])
 	require.False(t, bg.Backends[2].IsHealthy())
 	skipped := backendGroupMulticallSkippedTotal.WithLabelValues(bg.Name, "bad")
@@ -200,7 +200,7 @@ func TestMulticallSendsToAllWhenNoneHealthy(t *testing.T) {
 		"b": newMulticallTestServer(t, 0, http.StatusOK, multicallAlreadyKnown),
 		"c": newMulticallTestServer(t, 0, http.StatusOK, multicallAlreadyKnown),
 	}
-	bg := newMulticallTestGroup(DefaultMulticallTimeout, servers, "a", "b", "c")
+	bg := newMulticallTestGroup(0, servers, "a", "b", "c")
 	for _, be := range bg.Backends {
 		makeUnhealthy(be)
 	}
@@ -218,15 +218,13 @@ func TestMulticallSendsToAllWhenNoneHealthy(t *testing.T) {
 
 func TestMulticallTimeoutConfig(t *testing.T) {
 	tests := []struct {
-		name    string
-		line    string
-		want    time.Duration
-		wantErr bool
+		name string
+		line string
+		want time.Duration
 	}{
-		{name: "unset uses default", line: "", want: DefaultMulticallTimeout},
+		{name: "unset disables", line: "", want: 0},
 		{name: "zero disables", line: `multicall_timeout = "0s"`, want: 0},
 		{name: "explicit value", line: `multicall_timeout = "500ms"`, want: 500 * time.Millisecond},
-		{name: "negative rejected", line: `multicall_timeout = "-1s"`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -234,14 +232,7 @@ func TestMulticallTimeoutConfig(t *testing.T) {
 			var cfg Config
 			_, err := toml.Decode(cfgToml, &cfg)
 			require.NoError(t, err)
-
-			got, err := cfg.BackendGroups["main"].effectiveMulticallTimeout("main")
-			if tt.wantErr {
-				require.ErrorContains(t, err, "multicall_timeout must be >= 0")
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.want, time.Duration(cfg.BackendGroups["main"].MulticallTimeout))
 		})
 	}
 }

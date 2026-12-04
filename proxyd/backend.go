@@ -1275,15 +1275,17 @@ func (bg *BackendGroup) ExecuteMulticall(ctx context.Context, rpcReqs []*RPCReq,
 }
 
 // multicallBackends returns the healthy backends of the group, or all of them
-// if none are healthy, so a transaction is never dropped.
+// if none are healthy, so a transaction is never dropped. A skipped backend gets
+// no multicall traffic, so it is retried only once its errors age out of its
+// error-rate window, as with fallback and consensus routing.
 func (bg *BackendGroup) multicallBackends(ctx context.Context) []*Backend {
 	healthy := make([]*Backend, 0, len(bg.Backends))
-	var unhealthy []*Backend
+	var unhealthy []string
 	for _, be := range bg.Backends {
 		if be.IsHealthy() {
 			healthy = append(healthy, be)
 		} else {
-			unhealthy = append(unhealthy, be)
+			unhealthy = append(unhealthy, be.Name)
 		}
 	}
 	if len(healthy) == 0 {
@@ -1293,13 +1295,15 @@ func (bg *BackendGroup) multicallBackends(ctx context.Context) []*Backend {
 		)
 		return bg.Backends
 	}
-	for _, be := range unhealthy {
-		log.Warn("skipping unhealthy multicall backend",
+	if len(unhealthy) > 0 {
+		log.Warn("skipping unhealthy multicall backends",
 			"req_id", GetReqID(ctx),
 			"auth", GetAuthCtx(ctx),
-			"backend", be.Name,
+			"backends", strings.Join(unhealthy, ","),
 		)
-		RecordBackendGroupMulticallSkipped(bg, be.Name)
+		for _, name := range unhealthy {
+			RecordBackendGroupMulticallSkipped(bg, name)
+		}
 	}
 	return healthy
 }

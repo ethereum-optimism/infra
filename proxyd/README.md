@@ -68,16 +68,19 @@ With `routing_strategy = "multicall"`, a single `eth_sendRawTransaction` request
 sent to every backend in the group, and the first successful reply is returned.
 Backends that are unhealthy (failing probe, error rate or average latency over the
 configured thresholds) are skipped; if no backend is healthy, the transaction is
-sent to all of them.
+sent to all of them. A skipped backend is retried once its errors age out of the
+5-minute error-rate window, as with fallback and consensus routing.
 
 With `multicall_rpc_error_check = true`, a JSON-RPC error reply such as
 `already known` or `nonce too low` does not end the request: proxyd keeps waiting
-in case another backend accepts the transaction. `multicall_timeout` (default
-`2s`, `"0s"` disables it) bounds that wait. When it elapses, proxyd returns an RPC
-error reply that has already arrived; if none has, it returns the first one to
-arrive instead of waiting for every backend. Transport errors alone never end the
-wait early, and backend calls are never cancelled, so slow backends still receive
-the transaction.
+in case another backend accepts the transaction. `multicall_timeout` (off by
+default) bounds that wait. When it elapses, proxyd returns an RPC error reply that
+has already arrived; if none has, it returns the first one to arrive instead of
+waiting for every backend. Transport errors alone never end the wait early, and
+backend calls are never cancelled, so slow backends still receive the transaction.
+Not every error is final (e.g. `transaction underpriced` from one node's price
+floor), so with a timeout a client can get an error for a transaction that a
+slower backend accepts.
 
 
 ## Tag rewrite
