@@ -405,6 +405,24 @@ def remove_server(network: str, sequencer_id: str):
     typer.echo(f"Successfully removed {sequencer_id}")
 
 
+def membership_mismatches(sequencers, membership):
+    """Describe each configured sequencer whose raft membership is missing or wrong.
+
+    Uses the same voter rule as update_cluster_membership. Returns an empty list
+    when the membership matches the configuration.
+    """
+    members = {x["id"]: x for x in membership}
+    mismatches = []
+    for sequencer in sequencers:
+        member = members.get(sequencer.sequencer_id)
+        if member is None:
+            mismatches.append(f"{sequencer.sequencer_id} is not a member")
+        elif int(not sequencer.voting) != member["suffrage"]:
+            role = "voter" if sequencer.voting else "non-voter"
+            mismatches.append(f"{sequencer.sequencer_id} is not a {role}")
+    return mismatches
+
+
 @app.command()
 def update_cluster_membership(network: str):
     """Update the cluster membership to match the sequencer configuration."""
@@ -643,7 +661,9 @@ def bootstrap_cluster(
     """Bootstraps a new cluster.
 
     This is for bootstrapping a new sequencer cluster starting from genesis, or for disaster recovery on a failed cluster.
-    It will not work if the cluster is already healthy or conductor is active.
+    It skips a cluster that is already bootstrapped: every sequencer healthy, one
+    active, and the raft membership matching the configuration. It will not work if
+    the leader's conductor is active.
     """
     network_obj = get_network(network)
 
@@ -657,12 +677,30 @@ def bootstrap_cluster(
 
     typer.echo("All sequencers are running. Bootstrapping cluster...")
 
-    # abort if all sequencer are already healthy and one sequencer is active
+    # Skip only a cluster that is already bootstrapped. Healthy sequencers with one
+    # active are not enough: a retried Job whose first attempt force-started the
+    # leader looks like that before it has added the other sequencers to raft.
     if network_obj.is_healthy() and any(
         sequencer.sequencer_active for sequencer in network_obj.sequencers
     ):
-        typer.echo("All sequencers are already healthy. Skipping bootstrap.")
-        raise typer.Exit(code=0)
+        leader = network_obj.find_conductor_leader()
+        if leader is None:
+            typer.echo(
+                "All sequencers are healthy, but no conductor is the leader, "
+                "so the cluster membership cannot be checked."
+            )
+        else:
+            mismatched = membership_mismatches(
+                network_obj.sequencers, leader.cluster_membership()
+            )
+            if not mismatched:
+                typer.echo("Cluster is already bootstrapped. Skipping bootstrap.")
+                raise typer.Exit(code=0)
+            typer.echo(
+                "All sequencers are healthy, but the cluster membership does not "
+                f"match the configuration ({', '.join(mismatched)}). "
+                "Continuing the bootstrap."
+            )
 
     leader = network_obj.find_conductor_leader()
     if leader is None:
