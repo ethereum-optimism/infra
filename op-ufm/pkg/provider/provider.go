@@ -88,17 +88,21 @@ func (p *Provider) signerClientOrDial() (*iclients.InstrumentedSignerClient, err
 	if p.signerClient != nil {
 		return p.signerClient, nil
 	}
-	tlsConfig := tls.CLIConfig{
-		TLSCaCert: p.signerConfig.TLSCaCert,
-		TLSCert:   p.signerConfig.TLSCert,
-		TLSKey:    p.signerConfig.TLSKey,
-	}
-	c, err := iclients.NewSignerClient(p.name, log.Root(), p.signerConfig.URL, tlsConfig)
+	c, err := iclients.NewSignerClient(p.name, log.Root(), p.signerConfig.URL, signerTLSConfig(p.signerConfig))
 	if err != nil {
 		return nil, err
 	}
 	p.signerClient = c
 	return c, nil
+}
+
+func signerTLSConfig(cfg *config.SignerServiceConfig) tls.CLIConfig {
+	return tls.CLIConfig{
+		Enabled:   cfg.TLSCaCert != "" || cfg.TLSCert != "" || cfg.TLSKey != "",
+		TLSCaCert: cfg.TLSCaCert,
+		TLSCert:   cfg.TLSCert,
+		TLSKey:    cfg.TLSKey,
+	}
 }
 
 func (p *Provider) Name() string {
