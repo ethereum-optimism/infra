@@ -2,7 +2,7 @@ package:
   name: op-ufm
   version: "0.0.0"
   epoch: 0
-  description: op-ufm: OP Stack uptime fault monitor
+  description: "op-ufm: OP Stack uptime fault monitor"
   copyright:
     - license: MIT
 

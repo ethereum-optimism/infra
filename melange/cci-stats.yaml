@@ -2,7 +2,7 @@ package:
   name: cci-stats
   version: "0.0.0"
   epoch: 0
-  description: cci-stats: CI statistics runner
+  description: "cci-stats: CI statistics runner"
   copyright:
     - license: MIT
 
