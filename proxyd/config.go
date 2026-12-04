@@ -218,6 +218,10 @@ type BackendGroupConfig struct {
 	RoutingStrategy RoutingStrategy `toml:"routing_strategy"`
 
 	MulticallRPCErrorCheck bool `toml:"multicall_rpc_error_check"`
+	// Time after which a multicall returns an RPC-level error reply that has already
+	// arrived instead of waiting for the other backends. Backend calls are not
+	// cancelled. Unset or "0s" disables.
+	MulticallTimeout TOMLDuration `toml:"multicall_timeout"`
 
 	/*
 		Deprecated: Use routing_strategy config to create a consensus_aware proxyd instance

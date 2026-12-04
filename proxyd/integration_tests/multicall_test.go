@@ -551,6 +551,45 @@ func TestMulticall(t *testing.T) {
 		require.Equal(t, 1, nodeBackendRequestCount(nodes, "node2"))
 		require.Equal(t, 1, nodeBackendRequestCount(nodes, "node3"))
 	})
+
+	t.Run("multicall_timeout returns an rpc error without waiting for a slow backend", func(t *testing.T) {
+		nodes, _, _, shutdown, svr, _ := setupMulticall(t, "multicall_timeout")
+		defer nodes["node1"].mockBackend.Close()
+		defer nodes["node2"].mockBackend.Close()
+		defer nodes["node3"].mockBackend.Close()
+		defer shutdown()
+
+		nodes["node1"].mockBackend.SetHandler(SingleResponseHandler(200, nonceErrorResponse))
+		nodes["node2"].mockBackend.SetHandler(SingleResponseHandler(200, nonceErrorResponse))
+		nodes["node3"].mockBackend.SetHandler(SingleResponseHandlerWithSleep(200, txAccepted, 3*time.Second))
+
+		localSvr := setServerBackend(svr, nodes)
+
+		body := makeSendRawTransaction(txHex1)
+		req, _ := http.NewRequest("POST", "https://1.1.1.1:8080", bytes.NewReader(body))
+		req.Header.Set("X-Forwarded-For", "203.0.113.1")
+		rr := httptest.NewRecorder()
+
+		start := time.Now()
+		localSvr.HandleRPC(rr, req)
+		elapsed := time.Since(start)
+
+		resp := rr.Result()
+		defer resp.Body.Close()
+
+		require.Equal(t, 200, resp.StatusCode)
+		rpcRes := &proxyd.RPCRes{}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(rpcRes))
+		require.True(t, rpcRes.IsError())
+		require.Equal(t, "nonce too low", rpcRes.Error.Message)
+		require.Contains(t, [][]string{{"node/node1"}, {"node/node2"}}, resp.Header["X-Served-By"])
+		require.GreaterOrEqual(t, elapsed, 500*time.Millisecond)
+		require.Less(t, elapsed, 2*time.Second)
+
+		require.Eventually(t, func() bool {
+			return nodeBackendRequestCount(nodes, "node3") == 1
+		}, 5*time.Second, 10*time.Millisecond)
+	})
 }
 
 // TriggerResponseHandler uses a channel to control when a backend returns

@@ -766,6 +766,23 @@ var (
 		"error",
 	})
 
+	backendGroupMulticallTimeoutsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "backend_group_multicall_timeouts_total",
+		Help:      "Count of multicall requests where multicall_timeout returned an RPC error reply instead of waiting for the remaining backends",
+	}, []string{
+		"backend_group",
+	})
+
+	backendGroupMulticallSkippedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "backend_group_multicall_skipped_total",
+		Help:      "Count of backends skipped by multicall because they were unhealthy",
+	}, []string{
+		"backend_group",
+		"backend_name",
+	})
+
 	backendProbeHealthy = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: MetricsNamespace,
 		Name:      "backend_probe_healthy",
@@ -1099,6 +1116,14 @@ func RecordBackendGroupMulticallRequest(bg *BackendGroup, backendName string) {
 
 func RecordBackendGroupMulticallCompletion(bg *BackendGroup, backendName string, error string) {
 	backendGroupMulticallCompletionCounter.WithLabelValues(bg.Name, backendName, error).Inc()
+}
+
+func RecordBackendGroupMulticallTimeout(bg *BackendGroup) {
+	backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name).Inc()
+}
+
+func RecordBackendGroupMulticallSkipped(bg *BackendGroup, backendName string) {
+	backendGroupMulticallSkippedTotal.WithLabelValues(bg.Name, backendName).Inc()
 }
 
 func RecordBackendProbeHealthy(backendName string, healthy bool) {
