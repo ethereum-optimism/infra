@@ -2,7 +2,7 @@ package:
   name: op-signer
   version: "0.0.0"
   epoch: 0
-  description: op-signer — OP Stack transaction signer
+  description: op-signer: OP Stack transaction signer
   copyright:
     - license: MIT
 

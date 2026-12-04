@@ -2,7 +2,7 @@ package:
   name: op-conductor-mon
   version: "0.0.0"
   epoch: 0
-  description: op-conductor-mon — OP Stack conductor monitor
+  description: op-conductor-mon: OP Stack conductor monitor
   copyright:
     - license: MIT
 
