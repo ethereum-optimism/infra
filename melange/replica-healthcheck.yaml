@@ -15,7 +15,7 @@ environment:
     packages:
       - busybox
       - ca-certificates-bundle
-      - nodejs-22
+      - nodejs-24
       - yarn
       - build-base
 

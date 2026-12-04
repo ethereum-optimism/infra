@@ -288,6 +288,13 @@
           "smoke": {
             "commands": [
               "node --version"
+            ],
+            "tests": [
+              {
+                "entrypoint": "node",
+                "args": ["--version"],
+                "expected_output": "v24."
+              }
             ]
           }
         }
