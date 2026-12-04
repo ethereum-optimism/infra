@@ -24,17 +24,6 @@
     "replica-healthcheck": {}
   },
   "images": {
-    "bailiff": {
-      "builders": {
-        "docker": {
-          "context": "bailiff",
-          "dockerfile": "Dockerfile"
-        }
-      },
-      "paths": [
-        "bailiff/**"
-      ]
-    },
     "ci-base-clang": {
       "builders": {
         "docker": {
