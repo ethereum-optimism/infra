@@ -135,12 +135,33 @@ func TestMulticallTimeoutTransportErrorDoesNotEndWait(t *testing.T) {
 		"slow": newMulticallTestServer(t, 400*time.Millisecond, http.StatusOK, multicallAlreadyKnown),
 	}
 	bg := newMulticallTestGroup(100*time.Millisecond, servers, "down", "slow")
+	timeouts := backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name)
+	before := testutil.ToFloat64(timeouts)
 
 	resp, elapsed := multicallSendTx(bg)
 
 	requireAlreadyKnown(t, resp)
 	require.Equal(t, "group/slow", resp.ServedBy)
 	require.GreaterOrEqual(t, elapsed, 400*time.Millisecond)
+	require.Equal(t, float64(1), testutil.ToFloat64(timeouts)-before)
+}
+
+func TestMulticallTimeoutNotRecordedForSuccessAfterTimer(t *testing.T) {
+	servers := map[string]*multicallTestServer{
+		"down": newMulticallTestServer(t, 0, http.StatusServiceUnavailable, `{"error":"down"}`),
+		"slow": newMulticallTestServer(t, 300*time.Millisecond, http.StatusOK, multicallTxAccepted),
+	}
+	bg := newMulticallTestGroup(100*time.Millisecond, servers, "down", "slow")
+	timeouts := backendGroupMulticallTimeoutsTotal.WithLabelValues(bg.Name)
+	before := testutil.ToFloat64(timeouts)
+
+	resp, elapsed := multicallSendTx(bg)
+
+	require.NoError(t, resp.error)
+	require.False(t, resp.RPCRes[0].IsError())
+	require.Equal(t, "group/slow", resp.ServedBy)
+	require.GreaterOrEqual(t, elapsed, 300*time.Millisecond)
+	require.Equal(t, before, testutil.ToFloat64(timeouts), "the timer did not change the outcome")
 }
 
 func TestMulticallTimeoutAllTransportErrorsUnserviceable(t *testing.T) {

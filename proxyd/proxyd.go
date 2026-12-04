@@ -663,6 +663,9 @@ func Start(config *Config) (*Server, func(), error) {
 				"multicall_rpc_error_check", bg.multicallRPCErrorCheck,
 				"multicall_timeout", bg.multicallTimeout,
 			)
+			if bg.multicallTimeout > 0 && !bg.multicallRPCErrorCheck {
+				log.Warn("multicall_timeout has no effect without multicall_rpc_error_check", "name", bgName)
+			}
 		}
 
 		if bgcfg.RoutingStrategy == ConsensusAwareRoutingStrategy || bgcfg.RoutingStrategy == ConsensusAwareCLRoutingStrategy {

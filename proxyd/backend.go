@@ -1374,8 +1374,11 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 		case <-timeoutC:
 			timeoutC = nil
 			timedOut = true
-			RecordBackendGroupMulticallTimeout(bg)
+			// The timeout metric is only recorded where the timeout cuts the wait
+			// short, not whenever the timer fires: a request can still end with a
+			// successful reply after the timer, exactly as it would without one.
 			if finalResp != nil && finalResp.error == nil {
+				RecordBackendGroupMulticallTimeout(bg)
 				log.Warn("multicall timeout reached, returning RPC error reply",
 					"req_id", GetReqID(ctx),
 					"auth", GetAuthCtx(ctx),
@@ -1384,7 +1387,7 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 				)
 				return finalResp, false
 			}
-			log.Warn("multicall timeout reached without an RPC-level reply, waiting for the first one",
+			log.Debug("multicall timeout reached without an RPC-level reply, waiting for the first one",
 				"req_id", GetReqID(ctx),
 				"auth", GetAuthCtx(ctx),
 				"response_count", i,
@@ -1436,6 +1439,7 @@ func (bg *BackendGroup) ProcessMulticallResponses(ch chan *multicallTuple, ctx c
 			finalResp = resp
 			allBackendsUnserviceable = false // coz the backend served a response (just an RPC-level error)
 			if timedOut {
+				RecordBackendGroupMulticallTimeout(bg)
 				log.Warn("returning RPC error reply received after multicall timeout",
 					"req_id", GetReqID(ctx),
 					"auth", GetAuthCtx(ctx),

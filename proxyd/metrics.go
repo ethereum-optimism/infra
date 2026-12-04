@@ -769,7 +769,7 @@ var (
 	backendGroupMulticallTimeoutsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "backend_group_multicall_timeouts_total",
-		Help:      "Count of multicall requests that reached multicall_timeout before a successful response",
+		Help:      "Count of multicall requests where multicall_timeout returned an RPC error reply instead of waiting for the remaining backends",
 	}, []string{
 		"backend_group",
 	})
