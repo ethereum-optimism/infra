@@ -162,6 +162,12 @@
           "smoke": {
             "commands": [
               "op-signer --help"
+            ],
+            "tests": [
+              {
+                "args": ["--version"],
+                "expected_output": "-202"
+              }
             ]
           }
         }
