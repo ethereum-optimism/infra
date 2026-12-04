@@ -58,6 +58,15 @@ type ConsensusPoller struct {
 	clSyncThreshold          uint64
 	clHeadL1MaxAge           time.Duration
 	clOutputRootBanThreshold uint
+
+	// tapLast is the consensus view last reported to the traffic tap. Only
+	// UpdateBackendGroupConsensus touches it.
+	tapLast *tapConsensusView
+}
+
+// tapSrc identifies this poller's backend calls to the traffic tap.
+func (cp *ConsensusPoller) tapSrc() tapAttemptSrc {
+	return tapAttemptSrc{group: cp.backendGroup.Name, poller: true}
 }
 
 type backendState struct {
@@ -516,6 +525,10 @@ func (cp *ConsensusPoller) checkExpectedBlockTags(
 
 // UpdateBackendGroupConsensus resolves the current group consensus based on the state of the backends
 func (cp *ConsensusPoller) UpdateBackendGroupConsensus(ctx context.Context) {
+	if cp.backendGroup.tap.wantsConsensus() {
+		defer cp.tapConsensusView()
+	}
+
 	// get the latest block number from the tracker
 	currentConsensusBlockNumber := cp.GetLatestBlockNumber()
 
@@ -692,6 +705,43 @@ func (cp *ConsensusPoller) UpdateBackendGroupConsensus(ctx context.Context) {
 			"consensusBackends", strings.Join(consensusBackendsNames, ", "),
 			"filteredBackends", strings.Join(filteredBackendsNames, ", "))
 	}
+}
+
+// tapConsensusView reports the group's consensus view to the traffic tap
+// when it changed since the last report: the values block tags are rewritten
+// to, and the backends serving traffic. Runs on the poller goroutine at the end
+// of every consensus cycle, so with consensus_ha it samples the shared state
+// once per cycle.
+func (cp *ConsensusPoller) tapConsensusView() {
+	defer func() {
+		if r := recover(); r != nil {
+			RecordTapPanic()
+			log.Error("traffic tap: recovered from panic reading the consensus view", "panic", r)
+		}
+	}()
+	st := cp.tracker.GetState()
+	group := cp.GetConsensusGroup()
+	view := tapConsensusView{
+		latest:    uint64(st.Latest),
+		safe:      uint64(st.Safe),
+		finalized: uint64(st.Finalized),
+		healthy:   make([]string, 0, len(group)),
+	}
+	for _, be := range group {
+		view.healthy = append(view.healthy, be.Name)
+		if view.latestHash == "" {
+			if bs := cp.backendState[be]; bs != nil {
+				if n, h := bs.GetLatestBlock(); n == st.Latest {
+					view.latestHash = h
+				}
+			}
+		}
+	}
+	if cp.tapLast != nil && cp.tapLast.equal(&view) {
+		return
+	}
+	cp.tapLast = &view
+	cp.backendGroup.tap.observeConsensus(cp.backendGroup.Name, view)
 }
 
 // IsBanned checks if a specific backend is banned
@@ -882,7 +932,7 @@ func (cp *ConsensusPoller) fetchELBlock(ctx context.Context, be *Backend, block 
 		"backend", be.Name,
 		"block", block,
 	)
-	err = be.ForwardRPC(ctx, &rpcRes, "67", "eth_getBlockByNumber", block, false)
+	err = be.forwardRPC(ctx, cp.tapSrc(), &rpcRes, "67", "eth_getBlockByNumber", block, false)
 	if err != nil {
 		return 0, "", err
 	}
@@ -916,7 +966,7 @@ func (cp *ConsensusPoller) getPeerCount(ctx context.Context, be *Backend) (count
 // fetchELPeerCount calls net_peerCount and returns the peer count.
 func (cp *ConsensusPoller) fetchELPeerCount(ctx context.Context, be *Backend) (count uint64, err error) {
 	var rpcRes RPCRes
-	err = be.ForwardRPC(ctx, &rpcRes, "67", "net_peerCount")
+	err = be.forwardRPC(ctx, cp.tapSrc(), &rpcRes, "67", "net_peerCount")
 	if err != nil {
 		return 0, err
 	}
@@ -934,7 +984,7 @@ func (cp *ConsensusPoller) fetchELPeerCount(ctx context.Context, be *Backend) (c
 // isELInSync checks if an EL backend is in sync by calling eth_syncing.
 func (cp *ConsensusPoller) isELInSync(ctx context.Context, be *Backend) (result bool, err error) {
 	var rpcRes RPCRes
-	err = be.ForwardRPC(ctx, &rpcRes, "67", "eth_syncing")
+	err = be.forwardRPC(ctx, cp.tapSrc(), &rpcRes, "67", "eth_syncing")
 	if err != nil {
 		return false, err
 	}

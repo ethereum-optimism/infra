@@ -27,6 +27,11 @@ type RPCRes struct {
 	// backend that served its siblings. Unexported and absent from rpcResJSON, so
 	// it never reaches the wire.
 	servedLocally bool
+
+	// tapRawLen is this element's share of the backend response bytes, noted
+	// by doForward only while the traffic tap records requests. The tap uses
+	// it to account for the memory a queued request record keeps alive.
+	tapRawLen int
 }
 
 type rpcResJSON struct {

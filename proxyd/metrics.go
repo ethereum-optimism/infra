@@ -843,7 +843,94 @@ var (
 		Name:      "txmon_stream_disconnects_total",
 		Help:      "Count of subblocks websocket stream disconnects.",
 	})
+
+	tapRecordsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_records_total",
+		Help:      "Count of records the traffic tap encoded, by kind.",
+	}, []string{
+		"kind", // start | request | attempt | consensus | gap | heartbeat | stop
+	})
+
+	tapRecordsDroppedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_records_dropped_total",
+		Help:      "Count of traffic tap records that were not delivered, by reason.",
+	}, []string{
+		"reason", // queue_full | sink | internal | shutdown
+	})
+
+	// Pre-bound so the request path's drop branch does not resolve labels.
+	tapDroppedQueueFull = tapRecordsDroppedTotal.WithLabelValues(tapReasonQueueFull)
+
+	tapBatchesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_batches_total",
+		Help:      "Count of traffic tap batches, by result (sent, or dropped after failed posts).",
+	}, []string{
+		"result", // sent | dropped
+	})
+
+	tapPostDurationSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_post_duration_seconds",
+		Help:      "Duration of traffic tap POSTs to the collector, by result.",
+		Buckets:   []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+	}, []string{
+		"result", // ok | error
+	})
+
+	tapQueueRecords = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_queue_records",
+		Help:      "Records waiting in the traffic tap queue, sampled after each batch.",
+	})
+
+	tapQueueBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_queue_bytes",
+		Help:      "Bytes charged to the traffic tap queue, sampled after each batch.",
+	})
+
+	tapPanicsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "tap_panics_total",
+		Help:      "Count of panics recovered on the traffic tap goroutine.",
+	})
 )
+
+func RecordTapRecord(kind string) {
+	tapRecordsTotal.WithLabelValues(kind).Inc()
+}
+
+func RecordTapDropped(reason string, n uint64) {
+	tapRecordsDroppedTotal.WithLabelValues(reason).Add(float64(n))
+}
+
+func RecordTapBatch(sent bool) {
+	result := "dropped"
+	if sent {
+		result = "sent"
+	}
+	tapBatchesTotal.WithLabelValues(result).Inc()
+}
+
+func RecordTapPost(ok bool, d time.Duration) {
+	result := "error"
+	if ok {
+		result = "ok"
+	}
+	tapPostDurationSeconds.WithLabelValues(result).Observe(d.Seconds())
+}
+
+func RecordTapQueue(records int, bytes int64) {
+	tapQueueRecords.Set(float64(records))
+	tapQueueBytes.Set(float64(bytes))
+}
+
+func RecordTapPanic() {
+	tapPanicsTotal.Inc()
+}
 
 func RecordUp() {
 	up.Set(1)

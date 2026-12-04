@@ -62,6 +62,7 @@ func main() {
 		}()
 	}
 
+	proxyd.Version = GitVersion
 	_, shutdown, err := proxyd.Start(config)
 	if err != nil {
 		log.Crit("error starting proxyd", "err", err)

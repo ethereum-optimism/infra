@@ -146,10 +146,16 @@ func (f *TxFilter) Build(ctx context.Context, req *RPCReq, bypassRateLimit bool)
 
 // Apply runs every module in order, returning the first module's rejection.
 func (f *TxFilter) Apply(ctx context.Context, sub *TxSubmission) error {
+	_, err := f.apply(ctx, sub)
+	return err
+}
+
+// apply is Apply that also names the module that rejected the submission.
+func (f *TxFilter) apply(ctx context.Context, sub *TxSubmission) (string, error) {
 	for _, m := range f.modules {
 		if err := m.Apply(ctx, sub); err != nil {
-			return err
+			return m.Name(), err
 		}
 	}
-	return nil
+	return "", nil
 }

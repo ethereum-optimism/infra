@@ -1,0 +1,33 @@
+[server]
+rpc_port = 8545
+timeout_seconds = 7
+
+[backend]
+response_timeout_seconds = 4
+
+[backends]
+[backends.node1]
+rpc_url = "$NODE1_URL"
+
+[backends.node2]
+rpc_url = "$NODE2_URL"
+
+[backends.node3]
+rpc_url = "$NODE3_URL"
+
+[backend_groups]
+[backend_groups.node]
+backends = ["node1", "node2", "node3"]
+routing_strategy = "multicall"
+
+[rpc_method_mappings]
+eth_sendRawTransaction = "node"
+
+[traffic_tap]
+enabled = true
+sink_url = "$TAP_SINK_URL"
+instance = "tap-test"
+flush_interval = "10ms"
+heartbeat_interval = "1h"
+request_methods = ["eth_sendRawTransaction"]
+client_attempts = true
