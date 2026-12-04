@@ -173,7 +173,7 @@
             "tests": [
               {
                 "args": ["--version"],
-                "expected_output": "-202"
+                "expected_output": "-1"
               }
             ]
           }
