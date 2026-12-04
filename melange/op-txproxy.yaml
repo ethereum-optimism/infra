@@ -2,7 +2,7 @@ package:
   name: op-txproxy
   version: "0.0.0"
   epoch: 0
-  description: op-txproxy: OP Stack transaction proxy
+  description: "op-txproxy: OP Stack transaction proxy"
   copyright:
     - license: MIT
 

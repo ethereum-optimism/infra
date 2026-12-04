@@ -2,7 +2,7 @@ package:
   name: proxyd
   version: "0.0.0"
   epoch: 0
-  description: proxyd: OP Stack RPC request router and proxy
+  description: "proxyd: OP Stack RPC request router and proxy"
   copyright:
     - license: MIT
 
