@@ -258,6 +258,10 @@ jobs:
             else
               echo "pyproject.toml not found in op-conductor-ops, skipping lint."
             fi
+      - run:
+          name: Run Tests
+          working_directory: op-conductor-ops
+          command: poetry run pytest
 
 workflows:
   logging:

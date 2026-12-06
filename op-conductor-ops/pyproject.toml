@@ -19,6 +19,11 @@ op-conductor-ops = "op_conductor_ops.cli:app"
 
 [tool.poetry.group.dev.dependencies]
 black = ">=25.1.0"
+pytest = "^9.2.0"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [build-system]
 requires = ["poetry-core"]
