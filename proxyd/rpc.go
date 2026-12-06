@@ -3,7 +3,8 @@ package proxyd
 import (
 	"encoding/json"
 	"io"
-	"strings"
+	"strconv"
+	"unicode/utf8"
 )
 
 type RPCReq struct {
@@ -82,15 +83,61 @@ func (r *RPCErr) Clone() *RPCErr {
 	}
 }
 
+// IsValidID allows only id shapes that op-reth also accepts: null, non-empty strings
+// without unpaired surrogate escapes, and integers in [0, 2^64-1]. proxyd re-marshals
+// the parsed id into every response.
 func IsValidID(id json.RawMessage) bool {
-	// handle the case where the ID is a string
-	if strings.HasPrefix(string(id), "\"") && strings.HasSuffix(string(id), "\"") {
-		return len(id) > 2
+	if len(id) == 0 {
+		return false
 	}
+	switch {
+	case string(id) == "null":
+		return true
+	case id[0] == '"':
+		return len(id) > 2 && json.Valid(id) && utf8.Valid(id) && !hasUnpairedSurrogate(id)
+	case id[0] >= '0' && id[0] <= '9':
+		if len(id) > 1 && id[0] == '0' {
+			return false
+		}
+		_, err := strconv.ParseUint(string(id), 10, 64)
+		return err == nil
+	default:
+		return false
+	}
+}
 
-	// technically allows a boolean/null ID, but so does Geth
-	// https://github.com/ethereum/go-ethereum/blob/master/rpc/json.go#L72
-	return len(id) > 0 && id[0] != '{' && id[0] != '['
+// hasUnpairedSurrogate reports whether a valid JSON string literal contains a \u escape
+// for a UTF-16 surrogate that is not part of a high+low pair.
+func hasUnpairedSurrogate(s []byte) bool {
+	escapeAt := func(i int) (rune, bool) {
+		if i+6 > len(s) || s[i] != '\\' || s[i+1] != 'u' {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(string(s[i+2:i+6]), 16, 16)
+		return rune(v), err == nil
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			continue
+		}
+		r, ok := escapeAt(i)
+		if !ok {
+			i++ // skip the escaped character, e.g. \\ or \"
+			continue
+		}
+		switch {
+		case r >= 0xD800 && r < 0xDC00:
+			if lo, ok := escapeAt(i + 6); ok && lo >= 0xDC00 && lo < 0xE000 {
+				i += 11
+				continue
+			}
+			return true
+		case r >= 0xDC00 && r < 0xE000:
+			return true
+		}
+		i += 5
+	}
+	return false
 }
 
 func ParseRPCReq(body []byte) (*RPCReq, error) {

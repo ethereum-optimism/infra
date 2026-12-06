@@ -996,9 +996,8 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 	} else {
 		if err := json.Unmarshal(resB, &rpcRes); err != nil {
 			// Infura may return a single JSON-RPC response if, for example, the batch contains a request for an unsupported method
+			// Such replies are caused by the client's batch, so they do not count against the backend's health.
 			if responseIsNotBatched(resB) {
-				b.intermittentErrorsSlidingWindow.Incr()
-				RecordBackendNetworkErrorRateSlidingWindow(b, b.ErrorRate())
 				return nil, ErrBackendUnexpectedJSONRPC
 			}
 			b.intermittentErrorsSlidingWindow.Incr()
@@ -1007,9 +1006,15 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 		}
 	}
 
-	if len(rpcReqs) != len(rpcRes) {
+	// Backends drop batch elements they cannot parse, so a short reply may be caused by
+	// the client's batch and does not count against the backend's health. Extra
+	// elements are a backend fault.
+	if len(rpcRes) > len(rpcReqs) {
 		b.intermittentErrorsSlidingWindow.Incr()
 		RecordBackendNetworkErrorRateSlidingWindow(b, b.ErrorRate())
+		return nil, ErrBackendUnexpectedJSONRPC
+	}
+	if len(rpcRes) < len(rpcReqs) {
 		return nil, ErrBackendUnexpectedJSONRPC
 	}
 
