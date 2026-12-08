@@ -33,6 +33,10 @@ To enable a WS method to run through the intelligent filtering/load-balancing de
 and consensus-aware routing. Transaction submission or validation methods that are whitelisted but
 unmapped are rejected instead of being forwarded directly over WS.
 
+With `enable_ws_batches = true`, a JSON-RPC batch on the WS endpoint is relayed unchanged when every element is valid 
+and within the rate limit; each element counts toward the limit.
+Otherwise nothing is forwarded and every element gets an error.
+
 
 ## Consensus awareness
 

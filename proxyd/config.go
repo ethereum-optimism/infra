@@ -40,6 +40,11 @@ type ServerConfig struct {
 	PublicAccess          bool    `toml:"public_access"`
 	EnableTxHashLogging   bool    `toml:"enable_tx_hash_logging"`
 
+	// EnableWSBatches relays JSON-RPC batches on the WS endpoint. Every element
+	// must be whitelisted, relayable and within the rate limit, or the whole
+	// batch is rejected. Disabled batches are answered with a parse error.
+	EnableWSBatches bool `toml:"enable_ws_batches"`
+
 	// GracefulShutdownSeconds is the duration to wait during drain before shutting down.
 	// Defaults to 0 (no drain delay). Set to a positive value to enable graceful drain.
 	GracefulShutdownSeconds int `toml:"graceful_shutdown_seconds"`

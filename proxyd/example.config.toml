@@ -23,6 +23,10 @@ max_body_size_bytes = 10485760
 max_concurrent_rpcs = 1000
 # Maximum mapped RPC requests handled concurrently per WS connection.
 max_concurrent_ws_rpcs = 100
+# Relay JSON-RPC batches on the WS endpoint, default false. Each element counts
+# toward the rate limit; if any element is rejected, nothing is forwarded.
+# Batch size is capped by [batch] max_size.
+# enable_ws_batches = false
 # Server log level
 log_level = "info"
 # Allow both authenticated and unauthenticated requests when authentication is configured
