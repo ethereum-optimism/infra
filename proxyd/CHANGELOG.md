@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Major Changes
+
+- The frontend rate limit now applies to all WebSocket requests. Before, only methods in `rpc_method_mappings` were limited, so methods relayed straight to the WS backend, such as `eth_subscribe`, were not. Ported from ethereum-optimism/optimism#4994 (code by boyuan-chen).
+- Relayed WebSocket requests are now validated like HTTP requests: a request without `"jsonrpc":"2.0"`, without a method or with an invalid id gets a `-32600` error and is not forwarded.
+
 ### Minor Changes
 
 - Multicall skips backends that are unhealthy (failing probe, error rate or average latency over the configured thresholds), and sends to all backends if none are healthy. New counter `proxyd_backend_group_multicall_skipped_total{backend_group, backend_name}`.

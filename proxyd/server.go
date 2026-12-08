@@ -1045,6 +1045,7 @@ func (s *Server) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return s.handleWSRPC(ctx, req, isLimited, bypassLimit)
 	}
 	proxier.maxConcurrentRequests = s.maxConcurrentWSRPCs
+	proxier.isLimited = isLimited
 	go func() {
 		// Below call blocks so run it in a goroutine.
 		if err := proxier.Proxy(ctx); err != nil {

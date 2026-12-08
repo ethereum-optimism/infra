@@ -140,7 +140,16 @@ func NewProxydWSClient(
 	msgCB ProxydWSClientOnMessage,
 	closeCB ProxydWSClientOnClose,
 ) (*ProxydWSClient, error) {
-	conn, _, err := websocket.DefaultDialer.Dial(url, nil) // nolint:bodyclose
+	return NewProxydWSClientWithHeaders(url, nil, msgCB, closeCB)
+}
+
+func NewProxydWSClientWithHeaders(
+	url string,
+	headers http.Header,
+	msgCB ProxydWSClientOnMessage,
+	closeCB ProxydWSClientOnClose,
+) (*ProxydWSClient, error) {
+	conn, _, err := websocket.DefaultDialer.Dial(url, headers) // nolint:bodyclose
 	if err != nil {
 		return nil, err
 	}
