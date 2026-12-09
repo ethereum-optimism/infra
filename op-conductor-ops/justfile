@@ -1,3 +1,6 @@
 lint:
   poetry run black .
 
+test:
+  poetry run pytest
+

@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import concurrent.futures
 import os
 import time
 import requests
@@ -10,7 +11,14 @@ import typer
 from typing_extensions import Annotated
 
 from .config import read_config
-from .utils import make_rpc_payload, print_boolean, print_warn, print_error
+from .utils import (
+    make_rpc_payload,
+    print_boolean,
+    print_warn,
+    print_error,
+    PAUSE_RESUME_TIMEOUT,
+    WRITE_TIMEOUT,
+)
 
 app = typer.Typer(
     help="CLI for managing OP Conductor sequencers. WARNING: This tool can cause a network outage if used improperly."
@@ -62,7 +70,11 @@ def load_config(
     logging.debug("Verbose logging enabled (level DEBUG).")
     logging.info("Informational logging enabled (level INFO).")
 
-    networks, config_cert_path = read_config(config_path)
+    try:
+        networks, config_cert_path = read_config(config_path)
+    except (ValueError, KeyError, OSError) as e:
+        print_error(f"Failed to load config '{config_path}': {e}")
+        raise typer.Exit(code=1)
     global NETWORKS
     NETWORKS = networks
 
@@ -108,6 +120,7 @@ def status(network: str):
     # Define base columns
     columns = [
         "Sequencer ID",
+        "Managed",
         "Active",
         "Healthy",
         "Leader",
@@ -129,6 +142,7 @@ def status(network: str):
         # Base row data
         row_data = [
             sequencer.sequencer_id,
+            print_boolean(sequencer.managed),
             print_boolean(sequencer.conductor_active),
             print_boolean(sequencer.sequencer_healthy),
             print_boolean(sequencer.conductor_leader),
@@ -167,14 +181,28 @@ def status(network: str):
 
     leader = network_obj.find_conductor_leader()
     if leader is None:
-        print_warn(f"Could not find current leader in network {network}")
+        if network_obj.has_unmanaged_members and network_obj.managed_leader_known:
+            print_warn(
+                f"No managed member in network {network} reports itself as leader; "
+                "the current leader is likely on the other operator's (unmanaged) side. "
+                "Membership/voting status cannot be verified from here."
+            )
+        elif network_obj.has_unmanaged_members:
+            print_warn(
+                f"Could not determine the leader in network {network}: one or more "
+                "managed members failed to respond, so this may be a poll "
+                "failure rather than the other operator's side holding leadership."
+            )
+        else:
+            print_warn(f"Could not find current leader in network {network}")
     else:
         display_correction = False
         membership = {x["id"]: x for x in leader.cluster_membership()}
         for sequencer in sequencers:
             if sequencer.sequencer_id in membership:
                 if (
-                    int(not sequencer.voting)
+                    sequencer.managed
+                    and int(not sequencer.voting)
                     != membership[sequencer.sequencer_id]["suffrage"]
                 ):
                     print_error(
@@ -182,39 +210,123 @@ def status(network: str):
                     )
                     display_correction = True
                 del membership[sequencer.sequencer_id]
-            else:
+            elif sequencer.managed:
                 print_warn(f": {sequencer.sequencer_id} is not in the cluster")
                 display_correction = True
+            # An unmanaged member absent from the raft cluster is expected -
+            # the other operator's membership isn't joined or verified here.
         for sequencer_id in membership:
-            print_warn(
-                f": {sequencer_id} is in the cluster but not in the sequencer list. Remove using 'remove-server' command."
-            )
+            if network_obj.has_unmanaged_members:
+                print_warn(
+                    f": {sequencer_id} is in the cluster but not in the local sequencer "
+                    "list - likely the other operator's member. It is not removed from "
+                    "here."
+                )
+            else:
+                print_warn(
+                    f": {sequencer_id} is in the cluster but not in the sequencer list. Remove using 'remove-server' command."
+                )
         if display_correction:
             print_warn("Run 'update-cluster-membership' to correct membership issues")
 
 
 @app.command()
-def transfer_leader(network: str, sequencer_id: str, force: bool = False):
-    """Transfer leadership to a specific sequencer."""
+def transfer_leader(
+    network: str,
+    sequencer_id: str,
+    force: bool = False,
+    accept_unmanaged_risk: bool = False,
+):
+    """Transfer leadership to a specific sequencer.
+
+    To hand leadership to an unmanaged (other-operator) member - for example,
+    a planned handback - pass --accept-unmanaged-risk. Its health/activity
+    can't be verified from here, so the usual health/active checks on the
+    target are skipped in that case.
+    """
     network_obj = get_network(network)
 
     sequencer = network_obj.get_sequencer_by_id(sequencer_id)
+    if sequencer is None:
+        print_error(f"Sequencer ID {sequencer_id} not found in network {network}")
+        raise typer.Exit(code=1)
+    if not sequencer.managed and not accept_unmanaged_risk:
+        print_error(
+            f"Sequencer {sequencer_id} is not managed; its health and "
+            "activity can't be verified from here. Pass --accept-unmanaged-risk "
+            "to hand leadership to it anyway."
+        )
+        raise typer.Exit(code=1)
+    if not sequencer.managed:
+        print_warn(
+            f"'{sequencer_id}' is not managed; proceeding because "
+            "--accept-unmanaged-risk was passed. Its health/activity could not "
+            "be verified before this transfer."
+        )
+
     leader = network_obj.find_conductor_leader()
     if leader is None:
-        print_error(f"Could not find current leader in network {network}")
+        if network_obj.has_unmanaged_members and network_obj.managed_leader_known:
+            print_error(
+                f"No managed member currently leads network {network}; "
+                "leadership appears to be held by the other operator's side. "
+                "Leadership/membership changes are only issued by whichever side holds "
+                "the leader, over its own access - it cannot be transferred from here."
+            )
+            print_warn(
+                f"Ask the other operator to run their own transfer to hand "
+                f"leadership to '{sequencer_id}' (raft address: {sequencer.raft_addr})."
+            )
+        elif network_obj.has_unmanaged_members:
+            print_error(
+                f"Could not determine the leader in network {network}: one or more "
+                "managed members failed to respond. Check connectivity before "
+                "assuming the other operator's side holds leadership."
+            )
+        else:
+            print_error(f"Could not find current leader in network {network}")
         raise typer.Exit(code=1)
 
     logging.debug(f"Found leader: {leader.sequencer_id} at {leader.conductor_rpc_url}")
     logging.debug(f"Target sequencer: {sequencer.sequencer_id} ({sequencer.raft_addr})")
 
-    if sequencer is None:
-        print_error(f"Sequencer ID {sequencer_id} not found in network {network}")
-        raise typer.Exit(code=1)
-    if sequencer.voting is False:
-        print_error(f"Sequencer {sequencer_id} is not a voter")
-        raise typer.Exit(code=1)
+    if sequencer.managed:
+        # Local config is authoritative for our own members - it's what we
+        # used to join them to the cluster in the first place.
+        if sequencer.voting is False:
+            print_error(f"Sequencer {sequencer_id} is not a voter")
+            raise typer.Exit(code=1)
+    else:
+        # For an unmanaged target, local config doesn't reflect the other
+        # operator's membership, so check live raft state instead. Any
+        # malformed response (missing "id"/"suffrage" keys, an error body)
+        # is treated the same as an unreachable one - refuse rather than
+        # risk acting on a membership list we can't fully parse.
+        try:
+            membership = {m["id"]: m for m in leader.cluster_membership()}
+            member = membership.get(sequencer_id)
+            if member is not None:
+                suffrage = member["suffrage"]
+        except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+            print_error(
+                f"Could not read live cluster membership to verify '{sequencer_id}' "
+                f"is a voter ({e!r}); refusing to transfer leadership to it."
+            )
+            raise typer.Exit(code=1)
+        if member is None:
+            print_error(
+                f"'{sequencer_id}' is not in the current raft membership; cannot "
+                "transfer leadership to a server that hasn't joined the cluster."
+            )
+            raise typer.Exit(code=1)
+        if suffrage != 0:
+            print_error(
+                f"'{sequencer_id}' is not a voter in the live raft membership "
+                f"(suffrage={suffrage}); refusing to transfer leadership to it."
+            )
+            raise typer.Exit(code=1)
 
-    if not force:
+    if not force and sequencer.managed:
         if not sequencer.sequencer_healthy:
             print_error(
                 f"Target sequencer {sequencer_id} is not healthy. To still perform the leadership transfer, please use --force."
@@ -225,28 +337,104 @@ def transfer_leader(network: str, sequencer_id: str, force: bool = False):
                 f"Target sequencer {sequencer_id} conductor is paused. Please run 'resume' command first."
             )
             raise typer.Exit(code=1)
-        if not leader.conductor_active:
-            print_error(
-                f"Current leader {leader.sequencer_id} conductor is paused. Please run 'resume' command first."
-            )
-
-    resp = requests.post(
-        leader.conductor_rpc_url,
-        json=make_rpc_payload(
-            "conductor_transferLeaderToServer",
-            params=[sequencer.sequencer_id, sequencer.raft_addr],
-        ),
-    )
-    resp.raise_for_status()
-    if "error" in resp.json():
-        # Log the full error response if verbose
-        logging.debug(f"Error response body: {resp.text}")
+    if not force and not leader.conductor_active:
         print_error(
-            f"Failed to transfer leader to {sequencer_id}: {resp.json()['error']}"
+            f"Current leader {leader.sequencer_id} conductor is paused. Please run 'resume' command first."
         )
         raise typer.Exit(code=1)
 
+    try:
+        resp = requests.post(
+            leader.conductor_rpc_url,
+            json=make_rpc_payload(
+                "conductor_transferLeaderToServer",
+                params=[sequencer.sequencer_id, sequencer.raft_addr],
+            ),
+            timeout=WRITE_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print_error(
+            f"Request to transfer leader to {sequencer_id} failed or timed out ({e}). "
+            "Outcome is unknown - re-check 'status' before retrying."
+        )
+        raise typer.Exit(code=1)
+    if "error" in body:
+        # Log the full error response if verbose
+        logging.debug(f"Error response body: {resp.text}")
+        print_error(f"Failed to transfer leader to {sequencer_id}: {body['error']}")
+        raise typer.Exit(code=1)
+
     typer.echo(f"Successfully transferred leader to {sequencer_id}")
+
+
+def _pause_or_resume_one(sequencer, action: str):
+    """conductor_pause/conductor_resume are local, non-raft operations, so they
+    don't need the full WRITE_TIMEOUT - but the control loop they hand off to
+    can be busy for a few seconds, so they get PAUSE_RESUME_TIMEOUT rather
+    than the shorter plain-poll REQUEST_TIMEOUT. Each member is contacted in
+    parallel so one slow/unreachable conductor doesn't delay an emergency
+    pause/resume of the rest."""
+    try:
+        resp = requests.post(
+            sequencer.conductor_rpc_url,
+            json=make_rpc_payload(f"conductor_{action}"),
+            timeout=PAUSE_RESUME_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        if "error" in body:
+            return False, f"{body['error']}"
+        return True, None
+    except requests.exceptions.ConnectTimeout:
+        # Never reached the conductor at all - distinct from a request that
+        # got there and then the response was slow.
+        return (
+            False,
+            f"connection timed out after {PAUSE_RESUME_TIMEOUT}s - the request "
+            f"likely never reached the conductor; {action} is idempotent so "
+            "it's safe to retry",
+        )
+    except requests.exceptions.Timeout:
+        return (
+            False,
+            f"timed out after {PAUSE_RESUME_TIMEOUT}s - outcome unknown, "
+            f"{action} is idempotent so it's safe to re-check 'status' and retry",
+        )
+    except (requests.exceptions.RequestException, ValueError) as e:
+        return False, str(e)
+
+
+def _unpaused_members(sequencers):
+    """Describe each managed member that isn't confirmed paused, so the
+    "not all paused" error says whether running `pause` would even help."""
+    return [
+        f"{s.sequencer_id} ("
+        + ("active" if s.conductor_active is True else "unknown - poll failed")
+        + ")"
+        for s in sequencers
+        if s.conductor_active is not False
+    ]
+
+
+def _pause_or_resume(network_obj, sequencers, action: str):
+    error = False
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        futures = {
+            executor.submit(_pause_or_resume_one, sequencer, action): sequencer
+            for sequencer in sequencers
+        }
+        for future in concurrent.futures.as_completed(futures):
+            sequencer = futures[future]
+            ok, err = future.result()
+            if ok:
+                typer.echo(f"Successfully {action}d {sequencer.sequencer_id}")
+            else:
+                print_error(f"Failed to {action} {sequencer.sequencer_id}: {err}")
+                error = True
+    if error:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -255,30 +443,22 @@ def pause(network: str, sequencer_id: str = None):
     If --sequencer-id is provided, only pause conductor for that sequencer.
     """
     network_obj = get_network(network)
-    sequencers = network_obj.sequencers
+    sequencers = network_obj.managed_sequencers
 
     if sequencer_id is not None:
         sequencer = network_obj.get_sequencer_by_id(sequencer_id)
         if sequencer is None:
             print_error(f"Sequencer ID {sequencer_id} not found in network {network}")
             raise typer.Exit(code=1)
+        if not sequencer.managed:
+            print_error(
+                f"Sequencer {sequencer_id} is not managed; "
+                "its conductor cannot be paused from here."
+            )
+            raise typer.Exit(code=1)
         sequencers = [sequencer]
 
-    error = False
-    for sequencer in sequencers:
-        resp = requests.post(
-            sequencer.conductor_rpc_url,
-            json=make_rpc_payload("conductor_pause"),
-        )
-        try:
-            resp.raise_for_status()
-            if "error" in resp.json():
-                raise Exception(resp.json()["error"])
-            typer.echo(f"Successfully paused {sequencer.sequencer_id}")
-        except Exception as e:
-            typer.echo(f"Failed to pause {sequencer.sequencer_id}: {e}")
-    if error:
-        raise typer.Exit(code=1)
+    _pause_or_resume(network_obj, sequencers, "pause")
 
 
 @app.command()
@@ -287,30 +467,22 @@ def resume(network: str, sequencer_id: str = None):
     If --sequencer-id is provided, only resume conductor for that sequencer.
     """
     network_obj = get_network(network)
-    sequencers = network_obj.sequencers
+    sequencers = network_obj.managed_sequencers
 
     if sequencer_id is not None:
         sequencer = network_obj.get_sequencer_by_id(sequencer_id)
         if sequencer is None:
             print_error(f"sequencer ID {sequencer_id} not found in network {network}")
             raise typer.Exit(code=1)
+        if not sequencer.managed:
+            print_error(
+                f"Sequencer {sequencer_id} is not managed; "
+                "its conductor cannot be resumed from here."
+            )
+            raise typer.Exit(code=1)
         sequencers = [sequencer]
 
-    error = False
-    for sequencer in sequencers:
-        resp = requests.post(
-            sequencer.conductor_rpc_url,
-            json=make_rpc_payload("conductor_resume"),
-        )
-        try:
-            resp.raise_for_status()
-            if "error" in resp.json():
-                raise Exception(resp.json()["error"])
-            typer.echo(f"Successfully resumed {sequencer.sequencer_id}")
-        except Exception as e:
-            print_error(f"Failed to resume {sequencer.sequencer_id}: {e}")
-    if error:
-        raise typer.Exit(code=1)
+    _pause_or_resume(network_obj, sequencers, "resume")
 
 
 @app.command()
@@ -325,6 +497,12 @@ def override_leader(
     sequencer = network_obj.get_sequencer_by_id(sequencer_id)
     if sequencer is None:
         print_error(f"sequencer ID {sequencer_id} not found in network {network}")
+        raise typer.Exit(code=1)
+    if not sequencer.managed:
+        print_error(
+            f"Sequencer {sequencer_id} is not managed; "
+            "its leader override cannot be set from here."
+        )
         raise typer.Exit(code=1)
 
     if remove:
@@ -346,26 +524,45 @@ def override_leader(
             if user_input == "n":
                 raise typer.Exit(code=0)
 
-    resp = requests.post(
-        sequencer.conductor_rpc_url,
-        json=make_rpc_payload("conductor_overrideLeader", [not remove]),
-    )
-    resp.raise_for_status()
-    if "error" in resp.json():
+    try:
+        resp = requests.post(
+            sequencer.conductor_rpc_url,
+            json=make_rpc_payload("conductor_overrideLeader", [not remove]),
+            timeout=WRITE_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
         print_error(
-            f"Failed to override conductor leader status for {sequencer_id}: {resp.json()['error']}"
+            f"Request to override conductor leader status for {sequencer_id} failed "
+            f"or timed out ({e}). Outcome is unknown - re-check 'status' before retrying."
+        )
+        raise typer.Exit(code=1)
+    if "error" in body:
+        print_error(
+            f"Failed to override conductor leader status for {sequencer_id}: {body['error']}"
         )
         raise typer.Exit(code=1)
 
     if not remove:
-        resp = requests.post(
-            sequencer.node_rpc_url,
-            json=make_rpc_payload("admin_overrideLeader"),
-        )
-        resp.raise_for_status()
-        if "error" in resp.json():
+        try:
+            resp = requests.post(
+                sequencer.node_rpc_url,
+                json=make_rpc_payload("admin_overrideLeader"),
+                timeout=WRITE_TIMEOUT,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
             print_error(
-                f"Failed to override sequencer leader status for {sequencer_id}: {resp.json()['error']}"
+                f"Request to override sequencer leader status for {sequencer_id} failed "
+                f"or timed out ({e}). The conductor override already succeeded - outcome "
+                "on the node is unknown, re-check 'status' before retrying."
+            )
+            raise typer.Exit(code=1)
+        if "error" in body:
+            print_error(
+                f"Failed to override sequencer leader status for {sequencer_id}: {body['error']}"
             )
             raise typer.Exit(code=1)
 
@@ -377,8 +574,15 @@ def override_leader(
 
 
 @app.command()
-def remove_server(network: str, sequencer_id: str):
-    """Remove a sequencer from the cluster."""
+def remove_server(network: str, sequencer_id: str, force: bool = False):
+    """Remove a sequencer from the cluster.
+
+    On a mixed cluster, --force is required to remove a raft member that
+    isn't in the local sequencer config, since it may be the other
+    operator's member that simply hasn't been mirrored here. It has no
+    effect otherwise (removing a member explicitly marked unmanaged is
+    always refused, with or without --force - this tool never changes the
+    other operator's cluster membership)."""
     network_obj = get_network(network)
 
     leader = network_obj.find_conductor_leader()
@@ -392,14 +596,37 @@ def remove_server(network: str, sequencer_id: str):
         if sequencer_id not in membership:
             print_error(f"sequencer ID {sequencer_id} not found in network {network}")
             raise typer.Exit(code=1)
+        if network_obj.has_unmanaged_members and not force:
+            print_error(
+                f"'{sequencer_id}' is in the raft cluster but not in the local sequencer "
+                "config, and this network has unmanaged (other-operator) members. "
+                "Refusing to remove it without --force, to avoid removing the other "
+                "operator's member."
+            )
+            raise typer.Exit(code=1)
+    elif not sequencer.managed:
+        print_error(
+            f"Sequencer {sequencer_id} is not managed; "
+            "this tool does not change the other operator's cluster membership."
+        )
+        raise typer.Exit(code=1)
 
-    resp = requests.post(
-        leader.conductor_rpc_url,
-        json=make_rpc_payload("conductor_removeServer", params=[sequencer_id, 0]),
-    )
-    resp.raise_for_status()
-    if "error" in resp.json():
-        print_error(f"Failed to remove {sequencer_id}: {resp.json()['error']}")
+    try:
+        resp = requests.post(
+            leader.conductor_rpc_url,
+            json=make_rpc_payload("conductor_removeServer", params=[sequencer_id, 0]),
+            timeout=WRITE_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print_error(
+            f"Request to remove {sequencer_id} failed or timed out ({e}). "
+            "Outcome is unknown - re-check 'status' before retrying."
+        )
+        raise typer.Exit(code=1)
+    if "error" in body:
+        print_error(f"Failed to remove {sequencer_id}: {body['error']}")
         raise typer.Exit(code=1)
 
     typer.echo(f"Successfully removed {sequencer_id}")
@@ -410,12 +637,31 @@ def update_cluster_membership(network: str):
     """Update the cluster membership to match the sequencer configuration."""
     network_obj = get_network(network)
 
-    sequencers = network_obj.sequencers
+    sequencers = network_obj.managed_sequencers
 
     leader = network_obj.find_conductor_leader()
     if leader is None:
-        print_error(f"Could not find current leader in network {network}")
+        if network_obj.has_unmanaged_members and network_obj.managed_leader_known:
+            print_error(
+                f"No managed member currently leads network {network}; "
+                "leadership appears to be held by the other operator's side, so "
+                "membership can't be read or updated from here."
+            )
+        elif network_obj.has_unmanaged_members:
+            print_error(
+                f"Could not determine the leader in network {network}: one or more "
+                "managed members failed to respond. Check connectivity before "
+                "assuming the other operator's side holds leadership."
+            )
+        else:
+            print_error(f"Could not find current leader in network {network}")
         raise typer.Exit(code=1)
+
+    if network_obj.has_unmanaged_members:
+        typer.echo(
+            "Skipping unmanaged (other-operator) members; "
+            "this tool does not change the other operator's cluster membership."
+        )
 
     membership = {x["id"]: x for x in leader.cluster_membership()}
 
@@ -435,17 +681,19 @@ def update_cluster_membership(network: str):
             if sequencer.voting
             else "conductor_addServerAsNonvoter"
         )
-        resp = requests.post(
-            leader.conductor_rpc_url,
-            json=make_rpc_payload(
-                method,
-                params=[sequencer.sequencer_id, sequencer.raft_addr, 0],
-            ),
-        )
         try:
+            resp = requests.post(
+                leader.conductor_rpc_url,
+                json=make_rpc_payload(
+                    method,
+                    params=[sequencer.sequencer_id, sequencer.raft_addr, 0],
+                ),
+                timeout=WRITE_TIMEOUT,
+            )
             resp.raise_for_status()
-            if "error" in resp.json():
-                raise Exception(resp.json()["error"])
+            body = resp.json()
+            if "error" in body:
+                raise Exception(body["error"])
             typer.echo(
                 f"Successfully added {sequencer.sequencer_id} as {'voter' if sequencer.voting else 'non-voter'}"
             )
@@ -453,28 +701,63 @@ def update_cluster_membership(network: str):
             print_warn(
                 f"Failed to add {sequencer.sequencer_id} as {'voter' if sequencer.voting else 'non-voter'}: {e}"
             )
+            error = True
     if error:
         raise typer.Exit(code=1)
 
 
 @app.command()
-def halt_sequencer(network: str, force: bool = False):
-    """Halts the currently active sequencer."""
-    network_obj = get_network(network)
-    sequencers = network_obj.sequencers
+def halt_sequencer(
+    network: str, force: bool = False, accept_unmanaged_risk: bool = False
+):
+    """Halts the currently active sequencer.
 
+    --force only skips the "all our own conductors are paused" pre-flight
+    check. On a mixed cluster, --accept-unmanaged-risk is also required,
+    since the other operator's conductor/sequencer state can't be verified
+    from here - the two flags are independent.
+    """
+    network_obj = get_network(network)
+    sequencers = network_obj.managed_sequencers
+
+    if network_obj.has_unmanaged_members:
+        print_warn(
+            f"Network {network} has unmanaged (other-operator) members; their "
+            "conductor/sequencer state cannot be verified from here."
+        )
+        if not accept_unmanaged_risk:
+            print_error(
+                "Refusing to halt the sequencer on a mixed cluster without "
+                "--accept-unmanaged-risk: the other operator's conductor could "
+                "still be active, and halting may not be safe or have the "
+                "intended effect."
+            )
+            raise typer.Exit(code=1)
+
+    # Require each managed conductor to have explicitly reported paused=True;
+    # a conductor whose poll failed (None) must not be counted as paused.
     all_conductors_paused = all(
-        [not sequencer.conductor_active for sequencer in sequencers]
+        sequencer.conductor_active is False for sequencer in sequencers
     )
     if not all_conductors_paused and not force:
+        offenders = ", ".join(_unpaused_members(sequencers))
         print_error(
-            f"Not all conductors were found to be paused. Please run the `pause` command or use --force to override this behaviour"
+            f"Not all conductors were found to be paused: {offenders}. If any are "
+            "listed as 'unknown - poll failed', running `pause` won't fix that - "
+            "check connectivity to that member first. Otherwise, run `pause` or "
+            "use --force to override this check."
         )
         raise typer.Exit(code=1)
 
     active_sequencer = network_obj.find_active_sequencer()
     if active_sequencer is None:
-        print_error(f"Could not find an active sequencer in the network: {network}")
+        if network_obj.has_unmanaged_members:
+            print_error(
+                f"Could not find an active managed sequencer in network {network}; "
+                "it may be active on the other operator's (unmanaged) side instead."
+            )
+        else:
+            print_error(f"Could not find an active sequencer in the network: {network}")
         raise typer.Exit(code=1)
 
     try:
@@ -484,33 +767,103 @@ def halt_sequencer(network: str, force: bool = False):
                 method="admin_stopSequencer",
                 params=[],
             ),
+            timeout=WRITE_TIMEOUT,
         )
         resp.raise_for_status()
-        if "error" in resp.json():
-            raise Exception(resp.json()["error"])
-        typer.echo(
-            f"Successfully halted the active sequencer: {active_sequencer.sequencer_id}"
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print_error(
+            f"Request to halt {active_sequencer.sequencer_id} failed or timed out "
+            f"({e}). Outcome is unknown - re-check 'status' before retrying."
         )
-    except Exception as e:
-        print_warn(
-            f"Failed to halt the active sequencer: {active_sequencer.sequencer_id}"
+        raise typer.Exit(code=1)
+    if "error" in body:
+        print_error(
+            f"Failed to halt the active sequencer {active_sequencer.sequencer_id}: {body['error']}"
         )
+        raise typer.Exit(code=1)
+    typer.echo(
+        f"Successfully halted the active sequencer: {active_sequencer.sequencer_id}"
+    )
 
 
 @app.command()
-def force_active_sequencer(network: str, sequencer_id: str, force: bool = False):
-    """Forces a sequencer to become active using stop/start."""
+def force_active_sequencer(
+    network: str,
+    sequencer_id: str,
+    force: bool = False,
+    accept_unmanaged_risk: bool = False,
+):
+    """Forces a sequencer to become active using stop/start.
+
+    --force only skips the "all our own conductors are paused" pre-flight
+    check. On a mixed cluster, --accept-unmanaged-risk is also required,
+    since the other operator's sequencer state can't be verified from here -
+    the two flags are independent. Even with --accept-unmanaged-risk, the
+    target must already be the raft leader on a mixed cluster. This narrows
+    but does not eliminate the equivocation risk: raft leadership on our side
+    doesn't prove the other operator's sequencer isn't already running (e.g.
+    started manually, or with a paused/broken conductor) - confirm that
+    independently before using --accept-unmanaged-risk. If quorum is lost and
+    no member is leader, see 'override-leader' instead.
+    """
     network_obj = get_network(network)
     sequencer = network_obj.get_sequencer_by_id(sequencer_id)
     if sequencer is None:
         typer.echo(f"sequencer ID {sequencer_id} not found in network {network}")
         raise typer.Exit(code=1)
+    if not sequencer.managed:
+        print_error(
+            f"Sequencer {sequencer_id} is not managed; "
+            "it cannot be started from here."
+        )
+        raise typer.Exit(code=1)
 
-    # Pre-flight check: Ensure all conductors are paused
-    sequencers = network_obj.sequencers
-    all_paused = all(not sequencer.conductor_active for sequencer in sequencers)
+    if network_obj.has_unmanaged_members:
+        print_warn(
+            f"Network {network} has unmanaged (other-operator) members; their "
+            "conductor/sequencer state cannot be verified from here."
+        )
+        if not accept_unmanaged_risk:
+            print_error(
+                "Refusing to force an active sequencer on a mixed cluster without "
+                "--accept-unmanaged-risk: the other operator's sequencer could "
+                "still be active, and forcing may start a second sequencer "
+                "producing blocks at once."
+            )
+            raise typer.Exit(code=1)
+        if not sequencer.conductor_leader:
+            poll_status = (
+                "unknown - poll failed"
+                if sequencer.conductor_leader is None
+                else "false"
+            )
+            print_error(
+                f"'{sequencer_id}' is not currently the raft leader "
+                f"(conductor_leader is {poll_status}). Refusing to force it "
+                "active on a mixed cluster even with --accept-unmanaged-risk: "
+                "this reduces, but doesn't eliminate, the risk of starting a "
+                "second sequencer alongside one the other operator already "
+                "has running. If quorum is lost and no member can become "
+                "leader, 'override-leader' on this sequencer may let it report "
+                "itself as leader - confirm with 'status' before retrying."
+            )
+            raise typer.Exit(code=1)
+
+    # Pre-flight check: Ensure all managed conductors are paused. (Unmanaged
+    # conductors' state is unknown and not covered by this check - see the
+    # mixed-cluster warning above.) A conductor whose poll failed (None) must
+    # not be counted as paused.
+    sequencers = network_obj.managed_sequencers
+    all_paused = all(s.conductor_active is False for s in sequencers)
     if not all_paused and not force:
-        print_error("Not all conductors are paused. Run 'pause' command first.")
+        offenders = ", ".join(_unpaused_members(sequencers))
+        print_error(
+            f"Not all conductors are paused: {offenders}. If any are listed as "
+            "'unknown - poll failed', running `pause` won't fix that - check "
+            "connectivity to that member first. Otherwise, run `pause` or use "
+            "--force to override this check."
+        )
         raise typer.Exit(code=1)
 
     hash = sequencer.unsafe_l2_hash
@@ -518,20 +871,30 @@ def force_active_sequencer(network: str, sequencer_id: str, force: bool = False)
     active_sequencer = network_obj.find_active_sequencer()
     if active_sequencer:
         typer.echo(f"Stopping {active_sequencer.sequencer_id}")
-        resp = requests.post(
-            active_sequencer.node_rpc_url,
-            json=make_rpc_payload("admin_stopSequencer", params=[]),
-        )
-        resp.raise_for_status()
-        if "error" in resp.json():
-            typer.echo(
-                f"Failed to stop {active_sequencer.sequencer_id}: {resp.json()['error']}"
+        try:
+            resp = requests.post(
+                active_sequencer.node_rpc_url,
+                json=make_rpc_payload("admin_stopSequencer", params=[]),
+                timeout=WRITE_TIMEOUT,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print_error(
+                f"Request to stop {active_sequencer.sequencer_id} failed or timed "
+                f"out ({e}). Outcome is unknown - re-check 'status' before retrying "
+                "rather than starting another sequencer blind."
             )
             raise typer.Exit(code=1)
-        hash = resp.json()["result"]
+        if "error" in body:
+            typer.echo(
+                f"Failed to stop {active_sequencer.sequencer_id}: {body['error']}"
+            )
+            raise typer.Exit(code=1)
+        hash = body["result"]
 
     if not hash:
-        typer.echo(f"Failed to get a hash to start sequencer")
+        typer.echo("Failed to get a hash to start sequencer")
         raise typer.Exit(code=1)
 
     # sleep for a bit to allow sequencer to catch up
@@ -539,13 +902,22 @@ def force_active_sequencer(network: str, sequencer_id: str, force: bool = False)
 
     # start sequencer
     typer.echo(f"Starting {sequencer_id} with hash {hash}")
-    resp = requests.post(
-        sequencer.node_rpc_url,
-        json=make_rpc_payload("admin_startSequencer", params=[hash]),
-    )
-    resp.raise_for_status()
-    if "error" in resp.json():
-        typer.echo(f"Failed to start {sequencer_id}: {resp.json()['error']}")
+    try:
+        resp = requests.post(
+            sequencer.node_rpc_url,
+            json=make_rpc_payload("admin_startSequencer", params=[hash]),
+            timeout=WRITE_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print_error(
+            f"Request to start {sequencer_id} failed or timed out ({e}). "
+            "Outcome is unknown - re-check 'status' before retrying."
+        )
+        raise typer.Exit(code=1)
+    if "error" in body:
+        typer.echo(f"Failed to start {sequencer_id}: {body['error']}")
         raise typer.Exit(code=1)
 
     typer.echo(f"Successfully forced {sequencer_id} to become active")
@@ -567,28 +939,53 @@ def set_rollup_boost_mode(network: str, sequencer_id: str, mode: str):
     if sequencer is None:
         print_error(f"Sequencer ID {sequencer_id} not found in network {network}")
         raise typer.Exit(code=1)
+    if not sequencer.managed:
+        print_error(
+            f"Sequencer {sequencer_id} is not managed; "
+            "its rollup-boost mode cannot be set from here."
+        )
+        raise typer.Exit(code=1)
 
     if getattr(sequencer, "rollup_boost_rpc_url", None) is None:
         print_error(f"Sequencer {sequencer_id} does not have a rollup-boost RPC URL")
         raise typer.Exit(code=1)
 
-    resp = requests.post(
-        sequencer.rollup_boost_rpc_url,
-        json=make_rpc_payload(
-            "debug_setExecutionMode",
-            params=[{"execution_mode": mode}],
-        ),
-    )
-    resp.raise_for_status()
-    if "error" in resp.json():
+    try:
+        resp = requests.post(
+            sequencer.rollup_boost_rpc_url,
+            json=make_rpc_payload(
+                "debug_setExecutionMode",
+                params=[{"execution_mode": mode}],
+            ),
+            timeout=WRITE_TIMEOUT,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print_error(
+            f"Request to set execution mode for {sequencer_id} failed or timed out "
+            f"({e}). Outcome is unknown - re-check before retrying."
+        )
+        raise typer.Exit(code=1)
+    if "error" in body:
         # Log the full error response if verbose
         logging.debug(f"Error response body: {resp.text}")
-        print_error(
-            f"Failed to set execution mode for {sequencer_id}: {resp.json()['error']}"
-        )
+        print_error(f"Failed to set execution mode for {sequencer_id}: {body['error']}")
         raise typer.Exit(code=1)
 
     typer.echo(f"Successfully updated execution mode to {mode} on {sequencer_id}")
+
+
+def _refuse_if_mixed_cluster(network_obj, network: str):
+    """Bootstrapping a mixed cross-operator cluster from here isn't supported;
+    the cluster must already exist and be joined by each side independently."""
+    if network_obj.has_unmanaged_members:
+        print_error(
+            f"Network {network} has unmanaged (other-operator) members. "
+            "Bootstrapping a mixed cross-operator cluster from here is not supported; "
+            "the cluster must already exist and be joined by each side independently."
+        )
+        raise typer.Exit(code=1)
 
 
 def wait_for_condition(
@@ -646,6 +1043,8 @@ def bootstrap_cluster(
     It will not work if the cluster is already healthy or conductor is active.
     """
     network_obj = get_network(network)
+
+    _refuse_if_mixed_cluster(network_obj, network)
 
     wait_for_condition(
         "all sequencers to start",
@@ -732,6 +1131,8 @@ def bootstrap_standby_cluster(
       as leader.
     """
     network_obj = get_network(network)
+
+    _refuse_if_mixed_cluster(network_obj, network)
 
     wait_for_condition(
         "all conductor/sequencer RPCs to become reachable",

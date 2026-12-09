@@ -259,6 +259,45 @@ jobs:
               echo "pyproject.toml not found in op-conductor-ops, skipping lint."
             fi
 
+  op-conductor-ops-test:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout: # Checks out code to ~/project
+          method: blobless
+      - restore_cache:
+          keys:
+            # Checksum relative to the root of the project
+            - v1-poetry-{{ checksum "op-conductor-ops/poetry.lock" }}
+            - v1-poetry-
+      - run:
+          name: Install Poetry & Dependencies
+          # Run commands within the specific module directory
+          working_directory: op-conductor-ops
+          command: |
+            pip install poetry
+            # Check if pyproject.toml exists before running poetry commands
+            if [ -f pyproject.toml ]; then
+              poetry check --lock
+              poetry install --no-interaction --no-root
+            else
+              echo "pyproject.toml not found in op-conductor-ops, skipping dependency installation."
+            fi
+      - save_cache:
+          key: v1-poetry-{{ checksum "op-conductor-ops/poetry.lock" }}
+          paths:
+            - /home/circleci/.cache/pypoetry # Default cache location in cimg images
+      - run:
+          name: Run pytest
+          # Run commands within the specific module directory
+          working_directory: op-conductor-ops
+          command: |
+            if [ -f pyproject.toml ]; then
+              poetry run pytest
+            else
+              echo "pyproject.toml not found in op-conductor-ops, skipping tests."
+            fi
+
 workflows:
   logging:
     jobs:
@@ -287,6 +326,7 @@ workflows:
       or: [<< pipeline.parameters.run-build-op-conductor-ops >>, << pipeline.parameters.run-all >>]
     jobs:
       - op-conductor-ops-lint
+      - op-conductor-ops-test
   op-signer:
     when:
       or: [<< pipeline.parameters.run-build-op-signer >>, << pipeline.parameters.run-all >>]

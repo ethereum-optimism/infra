@@ -36,6 +36,17 @@ conductor_rpc_url = "https://op-network-1-sequencer-1-op-conductor"
 node_rpc_url = "https://op-network-1-sequencer-1-op-node"
 voting = false
 
+# Example of a member owned/operated by another party (e.g. a mixed
+# cross-operator cluster). Unmanaged members are not polled or written to,
+# so conductor_rpc_url/node_rpc_url are optional (omitted here); raft_addr
+# is still useful for display and for the guidance 'transfer-leader' prints
+# when the other side holds leadership. `managed` defaults to true when
+# omitted.
+# [sequencers.op-network-1-sequencer-3]
+# raft_addr = "op-network-1-sequencer-3-op-conductor-raft:50050"
+# voting = true
+# managed = false
+
 [sequencers.op-network-1-sequencer-2]
 raft_addr = "op-network-1-sequencer-2-op-conductor-raft:50050"
 conductor_rpc_url = "https://op-network-1-sequencer-2-op-conductor"
