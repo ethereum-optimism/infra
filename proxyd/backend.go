@@ -1700,16 +1700,15 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 		req, err := w.prepareClientMsg(msg)
 		if err != nil {
 			var id json.RawMessage
-			// method is the raw client-supplied string, used only for
-			// RecordRPCError below, which deliberately accepts unbounded
-			// cardinality. It must NOT be passed to metricMethodName: an
-			// arbitrary client-supplied method (e.g. "unknown") must not be
-			// able to masquerade as the MethodUnknown sentinel and evade the
-			// method_not_allowed bucket. metricLabel below is derived from
-			// req instead, since prepareClientMsg has exactly two failure
-			// modes: req == nil means ParseRPCReq failed (no method to speak
-			// of); req != nil means the method parsed but failed the
-			// whitelist check.
+			// method is the raw client-supplied string and must only be logged,
+			// never used as a metric label: it is unbounded, so labelling with it
+			// lets a client create arbitrarily many series. It must also not be
+			// passed to metricMethodName, or a client-supplied method such as
+			// "unknown" could masquerade as the MethodUnknown sentinel and evade
+			// the method_not_allowed bucket. metricLabel is derived from req
+			// instead, since prepareClientMsg has exactly two failure modes:
+			// req == nil means ParseRPCReq failed (no method to speak of);
+			// req != nil means the method parsed but failed the whitelist check.
 			method := MethodUnknown
 			metricLabel := MethodUnknown
 			if req != nil {
@@ -1721,13 +1720,14 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 				"error preparing client message",
 				"auth", GetAuthCtx(ctx),
 				"req_id", GetReqID(ctx),
+				"method", method,
 				"err", err,
 			)
 			// Build the response once and derive the metric from that same value, so
 			// the recorded status cannot drift from what the client receives.
 			errRes := NewRPCErrorRes(id, err)
 			msg = mustMarshalJSON(errRes)
-			RecordRPCError(ctx, BackendProxyd, method, err)
+			RecordRPCError(ctx, BackendProxyd, metricLabel, err)
 			RecordRPCCall(BackendProxyd, metricLabel, statusCodeForRPCRes(errRes), RPCRequestSourceWS)
 
 			// Send error response to client
