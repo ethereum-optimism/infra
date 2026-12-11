@@ -1,16 +1,18 @@
 package proxyd
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/redis/go-redis/v9"
+	"github.com/syndtr/goleveldb/leveldb/opt"
 
 	"github.com/golang/snappy"
-	lru "github.com/hashicorp/golang-lru"
 )
 
 type Cache interface {
@@ -19,29 +21,116 @@ type Cache interface {
 }
 
 const (
-	// assuming an average RPCRes size of 3 KB
-	memoryCacheLimit = 4096
+	defaultMemoryCacheMaxBytes      = 64 * opt.MiB
+	defaultMemoryCacheMaxEntryBytes = 2 * opt.MiB
+	// memoryCacheEntryOverhead approximates the per-entry bookkeeping cost so
+	// that many tiny entries are still bounded by the byte budget.
+	memoryCacheEntryOverhead = 128
 )
 
-type cache struct {
-	lru *lru.Cache
+type memoryCacheEntry struct {
+	key       string
+	value     string
+	size      int64
+	expiresAt time.Time
 }
 
-func newMemoryCache() *cache {
-	rep, _ := lru.New(memoryCacheLimit)
-	return &cache{rep}
+// cache is an in-memory LRU bounded by the total size of its entries rather
+// than their count. Entries larger than maxEntryBytes are not stored, and
+// entries expire ttl after they are written.
+type cache struct {
+	mu            sync.Mutex
+	ll            *list.List
+	items         map[string]*list.Element
+	size          int64
+	maxBytes      int64
+	maxEntryBytes int64
+	ttl           time.Duration
+	now           func() time.Time
+}
+
+func newMemoryCache(maxBytes, maxEntryBytes int64, ttl time.Duration) *cache {
+	if maxBytes <= 0 {
+		maxBytes = defaultMemoryCacheMaxBytes
+	}
+	if maxEntryBytes <= 0 {
+		maxEntryBytes = defaultMemoryCacheMaxEntryBytes
+	}
+	if maxEntryBytes > maxBytes {
+		maxEntryBytes = maxBytes
+	}
+	if ttl <= 0 {
+		ttl = defaultCacheTtl
+	}
+	return &cache{
+		ll:            list.New(),
+		items:         make(map[string]*list.Element),
+		maxBytes:      maxBytes,
+		maxEntryBytes: maxEntryBytes,
+		ttl:           ttl,
+		now:           time.Now,
+	}
 }
 
 func (c *cache) Get(ctx context.Context, key string) (string, error) {
-	if val, ok := c.lru.Get(key); ok {
-		return val.(string), nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	el, ok := c.items[key]
+	if !ok {
+		return "", nil
 	}
-	return "", nil
+	entry := el.Value.(*memoryCacheEntry)
+	if !c.now().Before(entry.expiresAt) {
+		c.removeElement(el)
+		return "", nil
+	}
+	c.ll.MoveToFront(el)
+	return entry.value, nil
 }
 
 func (c *cache) Put(ctx context.Context, key string, value string) error {
-	c.lru.Add(key, value)
+	size := int64(len(key)+len(value)) + memoryCacheEntryOverhead
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Remove any existing entry before the size check, so an oversized write
+	// leaves no entry rather than a value older than the latest write. A miss
+	// only costs a backend call, while keeping the old value would serve a
+	// response that differs from what the backend last returned.
+	if el, ok := c.items[key]; ok {
+		c.removeElement(el)
+	}
+	if size > c.maxEntryBytes {
+		RecordMemoryCacheOversized()
+		return nil
+	}
+
+	now := c.now()
+	c.items[key] = c.ll.PushFront(&memoryCacheEntry{
+		key:       key,
+		value:     value,
+		size:      size,
+		expiresAt: now.Add(c.ttl),
+	})
+	c.size += size
+
+	for c.size > c.maxBytes {
+		c.removeElement(c.ll.Back())
+	}
+	// Drop expired entries at the cold end so they don't hold memory until
+	// the budget forces them out.
+	for el := c.ll.Back(); el != nil && !now.Before(el.Value.(*memoryCacheEntry).expiresAt); el = c.ll.Back() {
+		c.removeElement(el)
+	}
 	return nil
+}
+
+func (c *cache) removeElement(el *list.Element) {
+	entry := c.ll.Remove(el).(*memoryCacheEntry)
+	delete(c.items, entry.key)
+	c.size -= entry.size
 }
 
 type fallbackCache struct {

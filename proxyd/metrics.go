@@ -327,6 +327,12 @@ var (
 		"method",
 	})
 
+	memoryCacheOversizedTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: MetricsNamespace,
+		Name:      "memory_cache_oversized_total",
+		Help:      "Number of responses not stored in the in-memory cache because they exceeded the per-entry size limit.",
+	})
+
 	batchRPCShortCircuitsTotal = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "batch_rpc_short_circuits_total",
@@ -923,6 +929,10 @@ func RecordCacheMiss(method string) {
 
 func RecordCacheError(method string) {
 	cacheErrorsTotal.WithLabelValues(method).Inc()
+}
+
+func RecordMemoryCacheOversized() {
+	memoryCacheOversizedTotal.Inc()
 }
 
 func RecordBatchSize(size int) {

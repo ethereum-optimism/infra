@@ -122,6 +122,10 @@ Cache use Redis and can be enabled for the following immutable methods:
 * `eth_getUncleByBlockHashAndIndex`
 * `debug_getRawReceipts` (block hash only)
 
+Without Redis, or when Redis returns an error and `redis.fallback_to_memory` is set, responses are cached in memory.
+The in-memory cache is bounded by `cache.memory_max_bytes` (default 64 MiB), does not store compressed
+responses larger than `cache.memory_max_entry_bytes` (default 2 MiB), and expires entries after `cache.ttl`.
+
 ## Meta method `consensus_getReceipts`
 
 To support backends with different specifications in the same backend group,

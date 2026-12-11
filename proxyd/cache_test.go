@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -13,7 +15,7 @@ import (
 func TestRPCCacheImmutableRPCs(t *testing.T) {
 	ctx := context.Background()
 
-	cache := newRPCCache(newMemoryCache())
+	cache := newRPCCache(newMemoryCache(0, 0, 0))
 	ID := []byte(strconv.Itoa(1))
 
 	rpcs := []struct {
@@ -134,7 +136,7 @@ func TestRPCCacheImmutableRPCs(t *testing.T) {
 func TestRPCCacheUnsupportedMethod(t *testing.T) {
 	ctx := context.Background()
 
-	cache := newRPCCache(newMemoryCache())
+	cache := newRPCCache(newMemoryCache(0, 0, 0))
 	ID := []byte(strconv.Itoa(1))
 
 	rpcs := []struct {
@@ -227,7 +229,7 @@ func (c *errorCache) Put(ctx context.Context, key string, value string) error {
 func TestFallbackCache(t *testing.T) {
 	ctx := context.Background()
 
-	memoryCache := newMemoryCache()
+	memoryCache := newMemoryCache(0, 0, 0)
 
 	success := []Cache{
 		newFallbackCache(memoryCache, memoryCache),
@@ -260,4 +262,104 @@ func TestFallbackCache(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestMemoryCacheByteBudget(t *testing.T) {
+	ctx := context.Background()
+	value := strings.Repeat("x", 1000)
+	entrySize := int64(len("k0")+len(value)) + memoryCacheEntryOverhead
+	c := newMemoryCache(3*entrySize, 0, time.Hour)
+
+	for i := 0; i < 3; i++ {
+		require.NoError(t, c.Put(ctx, fmt.Sprintf("k%d", i), value))
+	}
+	require.Equal(t, 3*entrySize, c.size)
+
+	// k0 becomes most recently used, so k1 is evicted next.
+	val, err := c.Get(ctx, "k0")
+	require.NoError(t, err)
+	require.Equal(t, value, val)
+
+	require.NoError(t, c.Put(ctx, "k3", value))
+	require.LessOrEqual(t, c.size, c.maxBytes)
+	require.Len(t, c.items, 3)
+
+	val, err = c.Get(ctx, "k1")
+	require.NoError(t, err)
+	require.Empty(t, val)
+	for _, k := range []string{"k0", "k2", "k3"} {
+		val, err = c.Get(ctx, k)
+		require.NoError(t, err)
+		require.Equal(t, value, val, k)
+	}
+
+	// Overwriting a key does not double count it.
+	require.NoError(t, c.Put(ctx, "k3", value))
+	require.Equal(t, 3*entrySize, c.size)
+}
+
+func TestMemoryCacheSkipsOversizedEntries(t *testing.T) {
+	ctx := context.Background()
+	c := newMemoryCache(1<<20, 1024, time.Hour)
+
+	require.NoError(t, c.Put(ctx, "small", "v1"))
+	require.NoError(t, c.Put(ctx, "big", strings.Repeat("x", 1024)))
+	val, err := c.Get(ctx, "big")
+	require.NoError(t, err)
+	require.Empty(t, val)
+
+	// An oversized write replacing an existing key drops the stale value.
+	require.NoError(t, c.Put(ctx, "small", strings.Repeat("x", 1024)))
+	val, err = c.Get(ctx, "small")
+	require.NoError(t, err)
+	require.Empty(t, val)
+	require.Zero(t, c.size)
+	require.Empty(t, c.items)
+}
+
+func TestMemoryCacheTTL(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	c := newMemoryCache(0, 0, time.Minute)
+	c.now = func() time.Time { return now }
+
+	require.NoError(t, c.Put(ctx, "a", "1"))
+	now = now.Add(30 * time.Second)
+	require.NoError(t, c.Put(ctx, "b", "2"))
+
+	val, err := c.Get(ctx, "a")
+	require.NoError(t, err)
+	require.Equal(t, "1", val)
+
+	// Reads don't extend the TTL.
+	now = now.Add(31 * time.Second)
+	val, err = c.Get(ctx, "a")
+	require.NoError(t, err)
+	require.Empty(t, val)
+	val, err = c.Get(ctx, "b")
+	require.NoError(t, err)
+	require.Equal(t, "2", val)
+
+	// Writes evict expired entries from the cold end without a read.
+	now = now.Add(time.Minute)
+	require.NoError(t, c.Put(ctx, "c", "3"))
+	require.Len(t, c.items, 1)
+	val, err = c.Get(ctx, "c")
+	require.NoError(t, err)
+	require.Equal(t, "3", val)
+}
+
+func TestNewMemoryCacheDefaults(t *testing.T) {
+	c := newMemoryCache(0, 0, 0)
+	require.EqualValues(t, defaultMemoryCacheMaxBytes, c.maxBytes)
+	require.EqualValues(t, defaultMemoryCacheMaxEntryBytes, c.maxEntryBytes)
+	require.Equal(t, defaultCacheTtl, c.ttl)
+
+	c = newMemoryCache(100, 1000, time.Second)
+	require.EqualValues(t, 100, c.maxEntryBytes)
+}
+
+func TestBackendDefaultMaxResponseSize(t *testing.T) {
+	b := NewBackend("test", "http://localhost", "", nil)
+	require.EqualValues(t, defaultMaxResponseSize, b.maxResponseSize)
 }

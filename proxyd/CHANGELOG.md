@@ -15,6 +15,8 @@
 
 ### Patch Changes
 
+- The in-memory response cache (used when caching is enabled without Redis, or with `redis.fallback_to_memory`) is now bounded by size instead of a 4096-entry count, so large responses such as full-transaction `eth_getBlockByHash` can no longer exhaust the heap. New `[cache]` options `memory_max_bytes` (default 64 MiB, total budget) and `memory_max_entry_bytes` (default 2 MiB, compressed responses above it are not cached). Entries now expire after `cache.ttl` (default 1h), as Redis entries do. New counter `proxyd_memory_cache_oversized_total`. The Redis cache is unchanged.
+- `[backend] max_response_size_bytes` now defaults to 32 MiB instead of unlimited. **Operators relying on the unlimited default** with larger backend responses must set it explicitly.
 - Consensus mode answers out-of-range `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_getProof` and `eth_call` with a `-32001 block not found` error instead of a zero value, and an `eth_getLogs` or `eth_newFilter` range past the consensus head with `-32602 block range extends beyond current head block` instead of `[]` (`null` for `eth_newFilter`).
 - Treat a `null` element in a backend's batch response as a bad response instead of panicking with a nil pointer dereference, which crashed the whole process.
 - Consensus HA: a leader that fails to read or extend its Redis lock now steps down even when releasing the lock also fails (e.g. another node already took it). Previously it kept believing it was leader, stopped following the shared state, and served a frozen block head indefinitely.

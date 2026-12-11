@@ -54,6 +54,7 @@ const (
 	defaultWSWriteTimeout                           = 10 * time.Second
 	defaultMaxConcurrentWSRPCs                      = 100
 	defaultCacheTtl                                 = 1 * time.Hour
+	defaultMaxResponseSize                          = 32 * opt.MiB
 	maxRequestBodyLogLen                            = 2000
 	defaultMaxUpstreamBatchSize                     = 10
 	defaultRateLimitHeader                          = "X-Forwarded-For"
