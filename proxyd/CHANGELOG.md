@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+### Major Changes
+
+- The frontend rate limit now applies to all WebSocket requests. Before, only methods in `rpc_method_mappings` were limited, so methods relayed straight to the WS backend, such as `eth_subscribe`, were not. Ported from ethereum-optimism/optimism#4994 (code by boyuan-chen).
+- Relayed WebSocket requests are now validated like HTTP requests: a request without `"jsonrpc":"2.0"`, without a method or with an invalid id gets a `-32600` error and is not forwarded.
+
 ### Minor Changes
 
+- New `[server]` option `enable_ws_batches` (default `false`, unchanged behaviour). When enabled, a JSON-RPC batch on the WS endpoint is relayed to the WS backend unchanged, and each element counts toward the frontend rate limit. As on HTTP, batches rejected before the rate-limit check use no quota; a batch rejected by the rate limit still consumes quota up to the remaining limit. If any element is invalid, not whitelisted, mapped, `eth_accounts` (answered by proxyd), or over the rate limit, nothing is forwarded and every element gets an error. Batches larger than `[batch] max_size` are rejected.
 - Multicall skips backends that are unhealthy (failing probe, error rate or average latency over the configured thresholds), and sends to all backends if none are healthy. New counter `proxyd_backend_group_multicall_skipped_total{backend_group, backend_name}`.
 - New backend group option `multicall_timeout` (unset by default, unchanged behaviour). With `multicall_rpc_error_check`, once it elapses proxyd returns an RPC error reply that has already arrived (e.g. `already known`) instead of waiting for the slowest backend; if none has arrived, it returns the first one that does. Backend calls are not cancelled. New counter `proxyd_backend_group_multicall_timeouts_total{backend_group}`.
 - New `[rate_limit]` option `xff_trusted_hops` (unset by default, unchanged behaviour). When set, the client IP used as the rate-limit key and logged as `remote_ip` is the `X-Forwarded-For` entry immediately left of that many proxy-appended entries, instead of the leftmost entry; `0` takes the rightmost entry. Behind a GCP Application Load Balancer, set it to `1`.

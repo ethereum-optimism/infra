@@ -586,6 +586,8 @@ func Start(config *Config) (*Server, func(), error) {
 		return nil, nil, fmt.Errorf("error creating server: %w", err)
 	}
 
+	srv.enableWSBatches = config.Server.EnableWSBatches
+
 	// Construct and assign the monitor before any listener goroutine spawns so
 	// the hot path's s.txMonitor read is never concurrent with the write.
 	// Start() happens after the consensus loop below: events observed in the

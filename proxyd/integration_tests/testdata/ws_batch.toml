@@ -1,0 +1,40 @@
+whitelist_error_message = "rpc method is not whitelisted"
+
+ws_backend_group = "main"
+
+ws_method_whitelist = [
+  "eth_subscribe",
+  "eth_blockNumber",
+  "eth_chainId",
+  "eth_accounts",
+  "eth_getBalance"
+]
+
+[server]
+rpc_port = 8545
+ws_port = 8546
+enable_ws_batches = true
+
+[backend]
+response_timeout_seconds = 1
+
+[backends]
+[backends.good]
+rpc_url = "$GOOD_BACKEND_RPC_URL"
+ws_url = "$GOOD_BACKEND_RPC_URL"
+
+[backend_groups]
+[backend_groups.main]
+backends = ["good"]
+
+[rpc_method_mappings]
+eth_chainId = "main"
+
+[batch]
+max_size = 3
+error_message = "too many RPC calls in batch request"
+
+[rate_limit]
+base_rate = 4
+base_interval = "1m"
+error_message = "over rate limit with special message"

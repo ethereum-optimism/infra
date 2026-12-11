@@ -78,6 +78,9 @@ var (
 		Message:       "backend returned an invalid response",
 		HTTPErrorCode: 500,
 	}
+	// ErrWSBatchRejected answers the elements of a WS batch that was not
+	// forwarded because another element in it was rejected.
+	ErrWSBatchRejected      = ErrInvalidRequest("batch rejected: another request in the batch was rejected")
 	ErrTooManyBatchRequests = &RPCErr{
 		Code:    JSONRPCErrorInternal - 14,
 		Message: "too many RPC calls in batch request",
@@ -1603,6 +1606,11 @@ type WSProxier struct {
 	requestSem            *semaphore.Weighted
 	cancel                context.CancelFunc
 	maxConcurrentRequests int64
+	// isLimited is the connection's frontend rate limiter, applied to messages
+	// relayed straight to the backend. Mapped RPCs are limited in requestProcessor.
+	isLimited limiterFunc
+	// maxBatchSize > 0 enables relaying batches of up to that many requests.
+	maxBatchSize int
 }
 
 func NewWSProxier(backend *Backend, clientConn, backendConn *websocket.Conn, methodWhitelist *StringSet, onClose func()) *WSProxier {
@@ -1695,6 +1703,14 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 
 		rpcRequestsTotal.Inc()
 
+		if w.maxBatchSize > 0 && IsBatch(msg) {
+			if err := w.relayClientBatch(ctx, msgType, msg); err != nil {
+				errC <- err
+				return
+			}
+			continue
+		}
+
 		// Don't bother sending invalid requests to the backend,
 		// just handle them here.
 		req, err := w.prepareClientMsg(msg)
@@ -1768,6 +1784,25 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 			// handleWSRPC records this call; do not record it here too.
 			msgCtx := context.WithValue(ctx, ContextKeyReqReceivedAt, recvAt) // nolint:staticcheck
 			go w.processClientRPC(msgCtx, msgType, req, errC)
+			continue
+		}
+
+		if w.isLimited != nil && w.isLimited(req.Method) {
+			log.Debug(
+				"rate limited RPC",
+				"source", RPCRequestSourceWS,
+				"req_id", GetReqID(ctx),
+				"method", req.Method,
+				"auth", GetAuthCtx(ctx),
+				"remote_ip", GetClientIP(ctx),
+			)
+			errRes := NewRPCErrorRes(req.ID, ErrOverRateLimit)
+			RecordRPCError(ctx, BackendProxyd, req.Method, ErrOverRateLimit)
+			RecordRPCCall(BackendProxyd, w.metricMethodName(req.Method), statusCodeForRPCRes(errRes), RPCRequestSourceWS)
+			if err := w.writeClientConn(msgType, mustMarshalJSON(errRes)); err != nil {
+				errC <- err
+				return
+			}
 			continue
 		}
 
@@ -1873,6 +1908,34 @@ func (w *WSProxier) backendPump(ctx context.Context, errC chan error) {
 			continue
 		}
 
+		// Batch replies are relayed as-is. The backend only gets batches when
+		// they are enabled, so otherwise an array is a bad response.
+		if w.maxBatchSize > 0 && IsBatch(msg) {
+			var batchRes []*RPCRes
+			if err := json.Unmarshal(msg, &batchRes); err != nil {
+				log.Info("backend responded with invalid batch", "source", "ws", "err", err, "req_id", GetReqID(ctx))
+				msg = mustMarshalJSON(NewRPCErrorRes(nil, ErrBackendBadResponse))
+			}
+			for _, res := range batchRes {
+				if res != nil && res.IsError() {
+					log.Info(
+						"backend responded with RPC error",
+						"code", res.Error.Code,
+						"msg", res.Error.Message,
+						"source", "ws",
+						"auth", GetAuthCtx(ctx),
+						"req_id", GetReqID(ctx),
+					)
+					RecordRPCError(ctx, w.backend.Name, MethodUnknown, res.Error)
+				}
+			}
+			if err := w.writeClientConn(msgType, msg); err != nil {
+				errC <- err
+				return
+			}
+			continue
+		}
+
 		res, err := w.parseBackendMsg(msg)
 		isNotification := false
 		if err != nil {
@@ -1938,9 +2001,97 @@ func (w *WSProxier) close() {
 	})
 }
 
+// relayClientBatch forwards a batch unchanged when every element can be relayed
+// and is within the rate limit. Otherwise nothing is forwarded and the client
+// gets an error for every element. As on HTTP, only valid, relayable elements
+// count toward the rate limit, and only once the whole batch is valid.
+func (w *WSProxier) relayClientBatch(ctx context.Context, msgType int, msg []byte) error {
+	raws, err := ParseBatchRPCReq(msg)
+	if err != nil {
+		RecordRPCError(ctx, BackendProxyd, MethodUnknown, err)
+		return w.writeClientConn(msgType, mustMarshalJSON(NewRPCErrorRes(nil, ErrParseErr)))
+	}
+	RecordBatchSize(len(raws))
+	if len(raws) == 0 {
+		return w.writeClientConn(msgType, mustMarshalJSON(NewRPCErrorRes(nil, ErrInvalidRequest("must specify at least one batch call"))))
+	}
+	if len(raws) > w.maxBatchSize {
+		RecordRPCError(ctx, BackendProxyd, MethodUnknown, ErrTooManyBatchRequests)
+		return w.writeClientConn(msgType, mustMarshalJSON(NewRPCErrorRes(nil, ErrTooManyBatchRequests)))
+	}
+
+	reqs := make([]*RPCReq, len(raws))
+	errs := make([]error, len(raws))
+	rejected := false
+	for i, raw := range raws {
+		req, err := w.prepareClientMsg(raw)
+		if err == nil && (req.Method == "eth_accounts" || (w.requestHandler != nil && w.requestHandler(req))) {
+			// Methods proxyd answers itself (eth_accounts, mapped, tx submission)
+			// cannot be relayed inside a batch.
+			err = ErrInvalidRequest("method cannot be batched over websocket")
+		}
+		reqs[i], errs[i] = req, err
+		rejected = rejected || err != nil
+	}
+	if !rejected && w.isLimited != nil {
+		for i, req := range reqs {
+			if w.isLimited(req.Method) {
+				errs[i] = ErrOverRateLimit
+				rejected = true
+			}
+		}
+	}
+
+	if rejected {
+		res := make([]*RPCRes, len(raws))
+		for i, req := range reqs {
+			var id json.RawMessage
+			method := MethodUnknown
+			if req != nil {
+				id = req.ID
+				method = req.Method
+			}
+			err := errs[i]
+			if err == nil {
+				err = ErrWSBatchRejected
+			} else {
+				RecordRPCError(ctx, BackendProxyd, method, err)
+			}
+			res[i] = NewRPCErrorRes(id, err)
+			RecordRPCCall(BackendProxyd, w.metricMethodName(method), statusCodeForRPCRes(res[i]), RPCRequestSourceWS)
+		}
+		log.Info(
+			"rejected WS batch",
+			"size", len(raws),
+			"auth", GetAuthCtx(ctx),
+			"req_id", GetReqID(ctx),
+		)
+		return w.writeClientConn(msgType, mustMarshalJSON(res))
+	}
+
+	if err := w.writeBackendConn(msgType, msg); err != nil {
+		return err
+	}
+	for _, req := range reqs {
+		RecordRPCForward(ctx, w.backend.Name, req.Method, RPCRequestSourceWS)
+		RecordRPCCall(w.backend.Name, w.metricMethodName(req.Method), StatusCodeRelayed, RPCRequestSourceWS)
+	}
+	log.Info(
+		"forwarded WS batch to backend",
+		"size", len(reqs),
+		"auth", GetAuthCtx(ctx),
+		"req_id", GetReqID(ctx),
+	)
+	return nil
+}
+
 func (w *WSProxier) prepareClientMsg(msg []byte) (*RPCReq, error) {
 	req, err := ParseRPCReq(msg)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ValidateRPCReq(req); err != nil {
 		return nil, err
 	}
 

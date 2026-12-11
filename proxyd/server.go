@@ -78,6 +78,7 @@ type Server struct {
 	timeout                 time.Duration
 	maxUpstreamBatchSize    int
 	maxBatchSize            int
+	enableWSBatches         bool
 	enableServedByHeader    bool
 	upgrader                *websocket.Upgrader
 	mainLim                 FrontendRateLimiter
@@ -1045,6 +1046,10 @@ func (s *Server) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return s.handleWSRPC(ctx, req, isLimited, bypassLimit)
 	}
 	proxier.maxConcurrentRequests = s.maxConcurrentWSRPCs
+	proxier.isLimited = isLimited
+	if s.enableWSBatches {
+		proxier.maxBatchSize = s.maxBatchSize
+	}
 	go func() {
 		// Below call blocks so run it in a goroutine.
 		if err := proxier.Proxy(ctx); err != nil {

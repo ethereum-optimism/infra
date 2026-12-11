@@ -92,19 +92,19 @@ func TestWS(t *testing.T) {
 			"ok response",
 			"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0xcd0c3e8af590364c09d0fa6a1210faf5\"}",
 			"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0xcd0c3e8af590364c09d0fa6a1210faf5\"}",
-			"{\"id\": 1, \"method\": \"eth_subscribe\", \"params\": [\"newHeads\"]}",
+			"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"eth_subscribe\", \"params\": [\"newHeads\"]}",
 		},
 		{
 			"garbage backend response",
 			"gibblegabble",
 			"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32013,\"message\":\"backend returned an invalid response\"},\"id\":null}",
-			"{\"id\": 1, \"method\": \"eth_subscribe\", \"params\": [\"newHeads\"]}",
+			"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"eth_subscribe\", \"params\": [\"newHeads\"]}",
 		},
 		{
 			"blacklisted RPC",
 			"}",
 			"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"rpc method is not whitelisted\"},\"id\":1}",
-			"{\"id\": 1, \"method\": \"eth_whatever\", \"params\": []}",
+			"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"eth_whatever\", \"params\": []}",
 		},
 		{
 			"garbage client request",
@@ -117,6 +117,18 @@ func TestWS(t *testing.T) {
 			"{}",
 			"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":\"parse error\"},\"id\":null}",
 			"{\"jsonrpc\": \"2.0\", \"method\": true}",
+		},
+		{
+			"missing JSON-RPC version",
+			"{}",
+			"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"invalid JSON-RPC version\"},\"id\":null}",
+			"{\"id\": 1, \"method\": \"eth_subscribe\", \"params\": [\"newHeads\"]}",
+		},
+		{
+			"missing method",
+			"{}",
+			"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"no method specified\"},\"id\":null}",
+			"{\"jsonrpc\": \"2.0\", \"id\": 1}",
 		},
 		{
 			"eth_accounts",
@@ -574,4 +586,88 @@ func TestWSClientExceedReadLimit(t *testing.T) {
 	require.Eventually(t, closed.Load, time.Second, 10*time.Millisecond,
 		"connection should be closed after exceeding the read limit; write error: %v", writeErr)
 
+}
+
+const wsOverRateLimitResponse = `{"jsonrpc":"2.0","error":{"code":-32016,"message":"over rate limit with special message"},"id":1}`
+
+func TestWSClientMaxRPSLimit(t *testing.T) {
+	backend := NewMockWSBackend(nil, func(conn *websocket.Conn, msgType int, data []byte) {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
+	}, nil)
+	defer backend.Close()
+
+	require.NoError(t, os.Setenv("GOOD_BACKEND_RPC_URL", backend.URL()))
+
+	config := ReadConfig("ws_frontend_rate_limit")
+	_, shutdown, err := proxyd.Start(config)
+	require.NoError(t, err)
+	defer shutdown()
+
+	subscribe := []byte(`{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newHeads"]}`)
+
+	t.Run("non-exempt over limit", func(t *testing.T) {
+		res := spamWSReqs(t, nil, subscribe, 4)
+		require.Equal(t, 3, res[wsOverRateLimitResponse])
+	})
+
+	t.Run("exempt user agent over limit", func(t *testing.T) {
+		h := make(http.Header)
+		h.Set("User-Agent", "exempt_agent")
+		res := spamWSReqs(t, h, subscribe, 4)
+		require.Equal(t, 0, res[wsOverRateLimitResponse])
+	})
+
+	t.Run("exempt origin over limit", func(t *testing.T) {
+		h := make(http.Header)
+		// The upgrader rejects an Origin that does not match the host.
+		h.Set("Origin", "http://127.0.0.1:8546")
+		res := spamWSReqs(t, h, subscribe, 4)
+		require.Equal(t, 0, res[wsOverRateLimitResponse])
+	})
+
+	t.Run("multiple xff", func(t *testing.T) {
+		h1 := make(http.Header)
+		h1.Set("X-Forwarded-For", "1.1.1.1")
+		h2 := make(http.Header)
+		h2.Set("X-Forwarded-For", "2.2.2.2")
+		res1 := spamWSReqs(t, h1, subscribe, 4)
+		res2 := spamWSReqs(t, h2, subscribe, 4)
+		require.Equal(t, 3, res1[wsOverRateLimitResponse])
+		require.Equal(t, 3, res2[wsOverRateLimitResponse])
+	})
+
+	t.Run("limit is shared across connections from one IP", func(t *testing.T) {
+		h := make(http.Header)
+		h.Set("X-Forwarded-For", "3.3.3.3")
+		res1 := spamWSReqs(t, h, subscribe, 1)
+		res2 := spamWSReqs(t, h, subscribe, 1)
+		require.Equal(t, 0, res1[wsOverRateLimitResponse])
+		require.Equal(t, 1, res2[wsOverRateLimitResponse])
+	})
+}
+
+// spamWSReqs opens a connection, sends request n times and counts the responses.
+func spamWSReqs(t *testing.T, headers http.Header, request []byte, n int) map[string]int {
+	resCh := make(chan string, n)
+	client, err := NewProxydWSClientWithHeaders("ws://127.0.0.1:8546", headers, func(msgType int, data []byte) {
+		resCh <- string(data)
+	}, nil)
+	require.NoError(t, err)
+	defer client.HardClose()
+
+	for i := 0; i < n; i++ {
+		require.NoError(t, client.WriteMessage(websocket.TextMessage, request))
+	}
+
+	res := make(map[string]int)
+	timeout := time.After(10 * time.Second)
+	for i := 0; i < n; i++ {
+		select {
+		case r := <-resCh:
+			res[r]++
+		case <-timeout:
+			t.Fatalf("got %d of %d responses", i, n)
+		}
+	}
+	return res
 }

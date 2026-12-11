@@ -73,7 +73,7 @@ func TestRPCCallsWSRelayedSubscribeAndNotifications(t *testing.T) {
 	beforeNotifs := sumCounter(t, "proxyd_rpc_notifications_total", map[string]string{})
 
 	require.NoError(t, client.WriteMessage(websocket.TextMessage,
-		[]byte(`{"id":1,"method":"eth_subscribe","params":["newHeads"]}`)))
+		[]byte(`{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newHeads"]}`)))
 
 	// Wait for the response plus both notifications to reach the client.
 	for i := 0; i < 3; i++ {
