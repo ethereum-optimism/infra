@@ -479,18 +479,21 @@ func Start(config *Config) (*Server, func(), error) {
 		rpcCache RPCCache
 	)
 	if config.Cache.Enabled {
+		ttl := defaultCacheTtl
+		if config.Cache.TTL != 0 {
+			ttl = time.Duration(config.Cache.TTL)
+		}
+		newMemCache := func() Cache {
+			return newMemoryCache(config.Cache.MemoryMaxBytes, config.Cache.MemoryMaxEntryBytes, ttl)
+		}
 		if redisClient == nil {
 			log.Warn("redis is not configured, using in-memory cache")
-			cache = newMemoryCache()
+			cache = newMemCache()
 		} else {
-			ttl := defaultCacheTtl
-			if config.Cache.TTL != 0 {
-				ttl = time.Duration(config.Cache.TTL)
-			}
 			cache = newRedisCache(redisClient, redisReadClient, config.Redis.Namespace, ttl)
 
 			if config.Redis.FallbackToMemory {
-				cache = newFallbackCache(cache, newMemoryCache())
+				cache = newFallbackCache(cache, newMemCache())
 			}
 		}
 		rpcCache = newRPCCache(newCacheWithCompression(cache))

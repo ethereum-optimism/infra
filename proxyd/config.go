@@ -48,6 +48,12 @@ type ServerConfig struct {
 type CacheConfig struct {
 	Enabled bool         `toml:"enabled"`
 	TTL     TOMLDuration `toml:"ttl"`
+	// MemoryMaxBytes bounds the total size of the in-memory cache, used when
+	// Redis is not configured or with redis.fallback_to_memory.
+	MemoryMaxBytes int64 `toml:"memory_max_bytes"`
+	// MemoryMaxEntryBytes is the largest compressed response the in-memory
+	// cache stores; larger responses are not cached.
+	MemoryMaxEntryBytes int64 `toml:"memory_max_entry_bytes"`
 }
 
 type RedisConfig struct {

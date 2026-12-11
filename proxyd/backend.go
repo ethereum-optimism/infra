@@ -645,7 +645,7 @@ func NewBackend(
 		Name:            name,
 		rpcURL:          rpcURL,
 		wsURL:           wsURL,
-		maxResponseSize: math.MaxInt64,
+		maxResponseSize: defaultMaxResponseSize,
 		client: &LimitedHTTPClient{
 			Client:      http.Client{Timeout: 5 * time.Second},
 			sem:         rpcSemaphore,

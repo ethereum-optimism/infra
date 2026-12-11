@@ -35,6 +35,16 @@ log_level = "info"
 # URL to a Redis instance.
 url = "redis://localhost:6379"
 
+[cache]
+# Cache responses of immutable methods. Uses Redis when configured, otherwise an in-memory cache.
+enabled = false
+# How long cached responses are kept, default 1h.
+ttl = "1h"
+# Total size budget of the in-memory cache, default 64 MiB.
+memory_max_bytes = 67108864
+# Largest compressed response the in-memory cache stores, default 2 MiB. Larger responses are not cached.
+memory_max_entry_bytes = 2097152
+
 [metrics]
 # Whether or not to enable Prometheus metrics.
 enabled = true
@@ -46,7 +56,7 @@ port = 9761
 [backend]
 # How long proxyd should wait for a backend response before timing out.
 response_timeout_seconds = 5
-# Maximum response size, in bytes, that proxyd will accept from a backend.
+# Maximum response size, in bytes, that proxyd will accept from a backend, default 32 MiB.
 max_response_size_bytes = 5242880
 # Maximum number of times proxyd will try a backend before giving up.
 max_retries = 3
