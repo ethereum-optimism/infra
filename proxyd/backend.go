@@ -1603,6 +1603,9 @@ type WSProxier struct {
 	requestSem            *semaphore.Weighted
 	cancel                context.CancelFunc
 	maxConcurrentRequests int64
+	// isLimited is the connection's frontend rate limiter, applied to messages
+	// relayed straight to the backend. Mapped RPCs are limited in requestProcessor.
+	isLimited limiterFunc
 }
 
 func NewWSProxier(backend *Backend, clientConn, backendConn *websocket.Conn, methodWhitelist *StringSet, onClose func()) *WSProxier {
@@ -1768,6 +1771,25 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 			// handleWSRPC records this call; do not record it here too.
 			msgCtx := context.WithValue(ctx, ContextKeyReqReceivedAt, recvAt) // nolint:staticcheck
 			go w.processClientRPC(msgCtx, msgType, req, errC)
+			continue
+		}
+
+		if w.isLimited != nil && w.isLimited(req.Method) {
+			log.Debug(
+				"rate limited RPC",
+				"source", RPCRequestSourceWS,
+				"req_id", GetReqID(ctx),
+				"method", req.Method,
+				"auth", GetAuthCtx(ctx),
+				"remote_ip", GetClientIP(ctx),
+			)
+			errRes := NewRPCErrorRes(req.ID, ErrOverRateLimit)
+			RecordRPCError(ctx, BackendProxyd, req.Method, ErrOverRateLimit)
+			RecordRPCCall(BackendProxyd, w.metricMethodName(req.Method), statusCodeForRPCRes(errRes), RPCRequestSourceWS)
+			if err := w.writeClientConn(msgType, mustMarshalJSON(errRes)); err != nil {
+				errC <- err
+				return
+			}
 			continue
 		}
 
@@ -1941,6 +1963,10 @@ func (w *WSProxier) close() {
 func (w *WSProxier) prepareClientMsg(msg []byte) (*RPCReq, error) {
 	req, err := ParseRPCReq(msg)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ValidateRPCReq(req); err != nil {
 		return nil, err
 	}
 

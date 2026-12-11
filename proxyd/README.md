@@ -25,11 +25,12 @@ Once you have a config file, start the daemon via `proxyd <path-to-config>.toml`
 
 WebSocket support is enabled with `ws_port`, `ws_backend_group`, and `ws_method_whitelist`. The whitelist controls which
 methods are accepted on the WS endpoint. By default, accepted WS methods are proxied directly to the selected upstream
-WS backend connection, which is the expected behavior for stateful methods such as `eth_subscribe`.
+WS backend connection, which is the expected behavior for stateful methods such as `eth_subscribe`. Frontend rate
+limits apply to every WS request, relayed or mapped.
 
 To enable a WS method to run through the intelligent filtering/load-balancing described below, also add it to
-`rpc_method_mappings`. Mapped WS methods use backend-group forwarding, so they can receive transaction filtering, rate
-limiting, retries, and consensus-aware routing. Transaction submission or validation methods that are whitelisted but
+`rpc_method_mappings`. Mapped WS methods use backend-group forwarding, so they can receive transaction filtering, retries,
+and consensus-aware routing. Transaction submission or validation methods that are whitelisted but
 unmapped are rejected instead of being forwarded directly over WS.
 
 
@@ -278,8 +279,8 @@ keys. Without Redis, or during fallback to memory, quotas are local to each inst
 
 Rate-limit rejections are attributed by alias in
 `proxyd_rpc_errors_total{auth="client_a", backend_name="proxyd", error_code="-32016"}`.
-Directly relayed WebSocket methods are outside frontend rate limiting; add a
-method to `rpc_method_mappings` as well as the WS whitelist to apply these limits.
+These limits apply to WebSocket requests too, including methods relayed directly to the
+WS backend.
 
 ## Metrics
 
