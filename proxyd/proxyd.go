@@ -38,6 +38,26 @@ func validateClientIPConfig(config *Config) error {
 	return nil
 }
 
+func validateRateLimitRedisConfig(config *Config) error {
+	rl := config.RateLimit.Redis
+	if rl.URL == "" {
+		if rl.ReadURL != "" || rl.Namespace != "" || rl.RedisCluster || rl.FallbackToMemory {
+			return errors.New("rate_limit.redis requires url")
+		}
+		return nil
+	}
+	if !config.RateLimit.UseRedis {
+		return errors.New("rate_limit.redis requires use_redis = true in rate_limit")
+	}
+	if rl.ReadURL != "" {
+		return errors.New("read_url is not supported in rate_limit.redis")
+	}
+	if rl.Namespace != "" {
+		return errors.New("namespace is not supported in rate_limit.redis")
+	}
+	return nil
+}
+
 func Start(config *Config) (*Server, func(), error) {
 	if len(config.Backends) == 0 {
 		return nil, nil, errors.New("must define at least one backend")
@@ -103,7 +123,34 @@ func Start(config *Config) (*Server, func(), error) {
 		}
 	}
 
-	if redisClient == nil && config.RateLimit.UseRedis {
+	if err := validateRateLimitRedisConfig(config); err != nil {
+		return nil, nil, err
+	}
+
+	// The frontend rate limiter uses [rate_limit.redis] when it is set, and the
+	// shared [redis] client otherwise.
+	rateLimitRedisClient := redisClient
+	rateLimitFallbackToMemory := config.Redis.FallbackToMemory
+	if config.RateLimit.Redis.URL != "" {
+		rURL, err := ReadFromEnvOrConfig(config.RateLimit.Redis.URL)
+		if err != nil {
+			return nil, nil, err
+		}
+		rateLimitRedisClient, err = NewRedisClient(rURL, config.RateLimit.Redis.RedisCluster)
+		if err != nil {
+			return nil, nil, err
+		}
+		rateLimitFallbackToMemory = rateLimitFallbackToMemory || config.RateLimit.Redis.FallbackToMemory
+		if err := CheckRedisConnection(rateLimitRedisClient); err != nil {
+			if rateLimitFallbackToMemory {
+				log.Warn("failed to connect to rate limit redis, may fall back to in-memory rate limiting", "err", err)
+			} else {
+				return nil, nil, err
+			}
+		}
+	}
+
+	if rateLimitRedisClient == nil && config.RateLimit.UseRedis {
 		return nil, nil, errors.New("must specify a Redis URL if UseRedis is true in rate limit config")
 	}
 
@@ -501,9 +548,9 @@ func Start(config *Config) (*Server, func(), error) {
 
 	limiterFactory := func(dur time.Duration, max int, prefix string) FrontendRateLimiter {
 		if config.RateLimit.UseRedis {
-			limiter := NewRedisFrontendRateLimiter(redisClient, dur, max, prefix)
+			limiter := NewRedisFrontendRateLimiter(rateLimitRedisClient, dur, max, prefix)
 
-			if config.Redis.FallbackToMemory {
+			if rateLimitFallbackToMemory {
 				limiter = NewFallbackRateLimiter(
 					limiter,
 					NewMemoryFrontendRateLimit(dur, max),

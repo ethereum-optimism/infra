@@ -8,6 +8,7 @@
 
 ### Minor Changes
 
+- New optional `[rate_limit.redis]` table (`url`, `redis_cluster`, `fallback_to_memory`) puts the frontend rate-limit counters on their own Redis instead of `[redis]`, which they otherwise share with the response cache. A cache instance at `maxmemory` then no longer makes every request over the limit. Requires `use_redis = true`. Unset by default, unchanged behaviour.
 - Multicall skips backends that are unhealthy (failing probe, error rate or average latency over the configured thresholds), and sends to all backends if none are healthy. New counter `proxyd_backend_group_multicall_skipped_total{backend_group, backend_name}`.
 - New backend group option `multicall_timeout` (unset by default, unchanged behaviour). With `multicall_rpc_error_check`, once it elapses proxyd returns an RPC error reply that has already arrived (e.g. `already known`) instead of waiting for the slowest backend; if none has arrived, it returns the first one that does. Backend calls are not cancelled. New counter `proxyd_backend_group_multicall_timeouts_total{backend_group}`.
 - New `[rate_limit]` option `xff_trusted_hops` (unset by default, unchanged behaviour). When set, the client IP used as the rate-limit key and logged as `remote_ip` is the `X-Forwarded-For` entry immediately left of that many proxy-appended entries, instead of the leftmost entry; `0` takes the rightmost entry. Behind a GCP Application Load Balancer, set it to `1`.

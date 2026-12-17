@@ -172,6 +172,14 @@ use_auth_alias = false
 # Callers that bypass those proxies choose their own key. Not combinable with ip_header_override.
 # xff_trusted_hops = 1
 
+# Optional Redis for the rate-limit counters only (requires use_redis = true). When unset,
+# the limiter uses [redis], which it then shares with the response cache. A separate
+# instance keeps cache memory pressure from making every request over the limit.
+# Supports url and redis_cluster; [redis] fallback_to_memory or a fallback_to_memory here
+# makes the limiter fall back to in-memory counters when this Redis errors.
+# [rate_limit.redis]
+# url = "redis://localhost:6380"
+
 # Per-alias limits (requires use_auth_alias = true). Setting base_rate/base_interval or
 # infinite_rate_limit replaces the global base and global method overrides for the alias;
 # method_overrides alone keep the global limits and replace or add individual methods.

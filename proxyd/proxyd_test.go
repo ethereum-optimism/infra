@@ -122,3 +122,31 @@ func TestValidateClientIPConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRateLimitRedisConfig(t *testing.T) {
+	tests := []struct {
+		name     string
+		useRedis bool
+		redis    RedisConfig
+		wantErr  bool
+	}{
+		{"unset", false, RedisConfig{}, false},
+		{"unset with use_redis", true, RedisConfig{}, false},
+		{"url with use_redis", true, RedisConfig{URL: "redis://rl:6379"}, false},
+		{"cluster and fallback", true, RedisConfig{URL: "redis://rl:6379", RedisCluster: true, FallbackToMemory: true}, false},
+		{"url without use_redis", false, RedisConfig{URL: "redis://rl:6379"}, true},
+		{"read_url", true, RedisConfig{URL: "redis://rl:6379", ReadURL: "redis://ro:6379"}, true},
+		{"namespace", true, RedisConfig{URL: "redis://rl:6379", Namespace: "x"}, true},
+		{"options without url", true, RedisConfig{FallbackToMemory: true}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{}
+			cfg.RateLimit.UseRedis = tt.useRedis
+			cfg.RateLimit.Redis = tt.redis
+			if err := validateRateLimitRedisConfig(cfg); (err != nil) != tt.wantErr {
+				t.Fatalf("validateRateLimitRedisConfig() err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
