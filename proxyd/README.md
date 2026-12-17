@@ -280,6 +280,30 @@ Redis and alias configuration. Alias buckets use `rate_limit:auth_alias:<scope>:
 keys, where the scope is `main` or the method name; IP buckets keep their existing
 keys. Without Redis, or during fallback to memory, quotas are local to each instance.
 
+By default the limiter stores its counters in `[redis]`, the same instance as the
+response cache. If that instance reaches `maxmemory` and rejects writes, every rate-limit
+check fails and requests are rejected as over the limit. To keep the counters on their
+own instance, set `[rate_limit.redis]`:
+
+```toml
+[redis]
+url = "$REDIS_URL"            # response cache
+
+[rate_limit]
+use_redis = true
+
+[rate_limit.redis]
+url = "$RATE_LIMIT_REDIS_URL" # rate-limit counters only
+# redis_cluster = false
+# fallback_to_memory = false
+```
+
+It requires `use_redis = true` and supports `url`, `redis_cluster` and
+`fallback_to_memory`; `read_url` and `namespace` are rejected. With it set, `[redis]`
+is optional. The limiter falls back to in-memory counters when either
+`[redis] fallback_to_memory` or `[rate_limit.redis] fallback_to_memory` is set.
+Counters on a newly configured instance start empty.
+
 Rate-limit rejections are attributed by alias in
 `proxyd_rpc_errors_total{auth="client_a", backend_name="proxyd", error_code="-32016"}`.
 Directly relayed WebSocket methods are outside frontend rate limiting; add a

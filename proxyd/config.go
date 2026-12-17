@@ -90,6 +90,10 @@ type RateLimitConfig struct {
 	// takes the rightmost entry. Unset keeps the leftmost entry.
 	XFFTrustedHops *int                             `toml:"xff_trusted_hops"`
 	AliasOverrides map[string]*AliasRateLimitConfig `toml:"alias_overrides"`
+	// Redis, when its url is set, holds the rate-limit counters instead of the
+	// shared [redis] instance, so cache pressure on [redis] cannot make Take fail.
+	// Only url, redis_cluster and fallback_to_memory apply; requires use_redis.
+	Redis RedisConfig `toml:"redis"`
 }
 
 type RateLimitMethodOverride struct {
