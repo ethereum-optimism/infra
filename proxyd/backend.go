@@ -251,9 +251,12 @@ var interopRPCErrorMap = map[error]*RPCErr{
 		Code:          -321501,
 		HTTPErrorCode: 422,
 	},
+	// Failsafe is an operator-enabled refusal of all interop txs, not a filter
+	// outage: 403 keeps it out of 5xx error rates and stops health-aware load
+	// balancing from marking the filter unhealthy and failing over.
 	interopErrors.ErrFailsafeEnabled: {
 		Code:          interopErrors.GetErrorCode(interopErrors.ErrFailsafeEnabled), // dedicated failsafe code emitted by op-interop-filter
-		HTTPErrorCode: 503,
+		HTTPErrorCode: 403,
 	},
 	errors.New("stopped acces-list check early"): {
 		Code:          -32602, // invalid params
@@ -330,7 +333,7 @@ func ParseInteropError(err error) *RPCErr {
 					Code:          interopErrors.GetErrorCode(interopErrors.ErrFailsafeEnabled),
 					Message:       rpcErrJson.Error.Message,
 					Data:          rpcErrJson.Error.Data,
-					HTTPErrorCode: 503,
+					HTTPErrorCode: interopRPCErrorMap[interopErrors.ErrFailsafeEnabled].HTTPErrorCode,
 				}
 			}
 

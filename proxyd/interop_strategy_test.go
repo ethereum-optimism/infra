@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,4 +440,99 @@ func TestMulticall_DoesNotLeakGoroutine(t *testing.T) {
 		return !multicallValidateGoroutineRunning()
 	}, 2*time.Second, 20*time.Millisecond,
 		"multicall strategy leaked a goroutine blocked on its result channel")
+}
+
+// newCountingInteropFilterServer is like newInteropFilterServer but counts the
+// requests it receives.
+func newCountingInteropFilterServer(t *testing.T, httpCode int, body string) (string, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpCode)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &calls
+}
+
+// newDownInteropFilterURL returns the URL of a server that is no longer
+// listening, so requests to it fail with connection refused.
+func newDownInteropFilterURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	return srv.URL
+}
+
+func newHealthAwareStrategy(urls []string) *healthAwareLoadBalancingStrategyImpl {
+	return NewHealthAwareLoadBalancingStrategy(urls, time.Minute,
+		WithChainID(420120003),
+		WithValidateAndDeduplicateInteropAccessList(false),
+	)
+}
+
+func requireFailsafeVerdict(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	rpcErr, ok := err.(*RPCErr)
+	require.True(t, ok, "expected *RPCErr, got %T", err)
+	require.Equal(t, failsafeRPCCode, rpcErr.Code)
+	require.Equal(t, interopErrors.ErrFailsafeEnabled.Error(), rpcErr.Message)
+	require.Equal(t, 403, rpcErr.HTTPErrorCode)
+	require.Equal(t, "failsafe", interopValidationResult(err))
+}
+
+func TestHealthAware_FailsafeIsVerdictNotBackendFailure(t *testing.T) {
+	failsafeBody := interopFilterErrorResponse(failsafeRPCCode, interopErrors.ErrFailsafeEnabled.Error())
+	url, calls := newCountingInteropFilterServer(t, 503, failsafeBody)
+	s := newHealthAwareStrategy([]string{url})
+
+	requireFailsafeVerdict(t, s.ValidateAccessList(context.Background(), testAccessList))
+	require.True(t, s.backends.backends[0].IsHealthy(), "failsafe must not mark the backend unhealthy")
+
+	requireFailsafeVerdict(t, s.ValidateAccessList(context.Background(), testAccessList))
+	require.Equal(t, int32(2), calls.Load(), "the next request must still reach the failsafe backend")
+}
+
+func TestHealthAware_FailsafeDoesNotFailOver(t *testing.T) {
+	failsafeBody := interopFilterErrorResponse(failsafeRPCCode, interopErrors.ErrFailsafeEnabled.Error())
+	failsafeURL, failsafeCalls := newCountingInteropFilterServer(t, 503, failsafeBody)
+	validURL, validCalls := newCountingInteropFilterServer(t, 200, validInteropFilterResponse)
+	s := newHealthAwareStrategy([]string{failsafeURL, validURL})
+
+	requireFailsafeVerdict(t, s.ValidateAccessList(context.Background(), testAccessList))
+	require.Equal(t, int32(1), failsafeCalls.Load())
+	require.Equal(t, int32(0), validCalls.Load(), "failsafe must not fail over to the next backend")
+	require.True(t, s.backends.backends[0].IsHealthy())
+}
+
+func TestHealthAware_DownBackendFailsOver(t *testing.T) {
+	internalBody := interopFilterErrorResponse(jsonRPCSpecInternalError, "internal error")
+	internalURL, _ := newCountingInteropFilterServer(t, 500, internalBody)
+	validURL, validCalls := newCountingInteropFilterServer(t, 200, validInteropFilterResponse)
+	s := newHealthAwareStrategy([]string{newDownInteropFilterURL(t), internalURL, validURL})
+
+	require.NoError(t, s.ValidateAccessList(context.Background(), testAccessList))
+	require.Equal(t, int32(1), validCalls.Load())
+	require.False(t, s.backends.backends[0].IsHealthy(), "a down backend must be marked unhealthy")
+	require.False(t, s.backends.backends[1].IsHealthy(), "a -32603/500 backend must be marked unhealthy")
+}
+
+func TestHealthAware_AllBackendsDown_NoHealthyBackends(t *testing.T) {
+	internalBody := interopFilterErrorResponse(jsonRPCSpecInternalError, "internal error")
+	internalURL, _ := newCountingInteropFilterServer(t, 500, internalBody)
+	s := newHealthAwareStrategy([]string{newDownInteropFilterURL(t), internalURL})
+
+	err := s.ValidateAccessList(context.Background(), testAccessList)
+	require.Error(t, err)
+	rpcErr, ok := err.(*RPCErr)
+	require.True(t, ok, "expected *RPCErr, got %T", err)
+	require.Equal(t, JSONRPCErrorInternal, rpcErr.Code)
+	require.Equal(t, 500, rpcErr.HTTPErrorCode)
+	require.Contains(t, rpcErr.Message, "no healthy interop filter backends found")
+	require.Equal(t, "errored", interopValidationResult(err))
+	require.False(t, s.backends.backends[0].IsHealthy())
+	require.False(t, s.backends.backends[1].IsHealthy())
 }
