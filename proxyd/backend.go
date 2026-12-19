@@ -1728,7 +1728,7 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 			errRes := NewRPCErrorRes(id, err)
 			msg = mustMarshalJSON(errRes)
 			RecordRPCError(ctx, BackendProxyd, metricLabel, err)
-			RecordRPCCall(BackendProxyd, metricLabel, statusCodeForRPCRes(errRes), RPCRequestSourceWS)
+			RecordRPCCall(ctx, BackendProxyd, metricLabel, statusCodeForRPCRes(errRes), RPCRequestSourceWS)
 
 			// Send error response to client
 			err = w.writeClientConn(msgType, msg)
@@ -1743,7 +1743,7 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 		if req.Method == "eth_accounts" {
 			msg = mustMarshalJSON(NewRPCRes(req.ID, emptyArrayResponse))
 			RecordRPCForward(ctx, BackendProxyd, "eth_accounts", RPCRequestSourceWS)
-			RecordRPCCall(BackendProxyd, "eth_accounts", statusCodeOK, RPCRequestSourceWS)
+			RecordRPCCall(ctx, BackendProxyd, "eth_accounts", statusCodeOK, RPCRequestSourceWS)
 			err = w.writeClientConn(msgType, msg)
 			if err != nil {
 				errC <- err
@@ -1757,7 +1757,7 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 				errRes := NewRPCErrorRes(req.ID, ErrTooManyRequests)
 				msg = mustMarshalJSON(errRes)
 				RecordRPCError(ctx, BackendProxyd, req.Method, ErrTooManyRequests)
-				RecordRPCCall(BackendProxyd, w.metricMethodName(req.Method), statusCodeForRPCRes(errRes), RPCRequestSourceWS)
+				RecordRPCCall(ctx, BackendProxyd, w.metricMethodName(req.Method), statusCodeForRPCRes(errRes), RPCRequestSourceWS)
 				err = w.writeClientConn(msgType, msg)
 				if err != nil {
 					errC <- err
@@ -1791,7 +1791,7 @@ func (w *WSProxier) clientPump(ctx context.Context, errC chan error) {
 		// response returns asynchronously in backendPump with no id correlation back
 		// to this request, so its outcome is unknowable on this side: counting at
 		// send time guarantees usage completeness at the cost of an unknown status.
-		RecordRPCCall(w.backend.Name, w.metricMethodName(req.Method), StatusCodeRelayed, RPCRequestSourceWS)
+		RecordRPCCall(ctx, w.backend.Name, w.metricMethodName(req.Method), StatusCodeRelayed, RPCRequestSourceWS)
 	}
 }
 
@@ -1919,7 +1919,7 @@ func (w *WSProxier) backendPump(ctx context.Context, errC chan error) {
 		// so a notification dropped on a slow or disconnected client must not read as
 		// one the subscriber received.
 		if isNotification {
-			RecordRPCNotification(w.backend.Name)
+			RecordRPCNotification(ctx, w.backend.Name)
 		}
 	}
 }

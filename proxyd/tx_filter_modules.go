@@ -123,6 +123,7 @@ func (m *interopModule) Apply(ctx context.Context, sub *TxSubmission) error {
 		finalErr := m.strategy.ValidateAccessList(ctx, interopAccessList)
 
 		rpcInteropValidationsTotal.WithLabelValues(
+			authLabel(ctx),
 			interopValidationResult(finalErr),
 			interopValidationReason(finalErr),
 			string(m.validatingCfg.Strategy),

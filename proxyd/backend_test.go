@@ -278,18 +278,21 @@ func getHttpResponseCodeCount(statusCode string) float64 {
 		return 0
 	}
 
+	// Sum across every series with this status code: the metric is also split
+	// by auth, so one status code can have several series.
+	var total float64
 	for _, mf := range metricFamilies {
 		if mf.GetName() == "proxyd_http_response_codes_total" {
 			for _, metric := range mf.GetMetric() {
 				for _, label := range metric.GetLabel() {
 					if label.GetName() == "status_code" && label.GetValue() == statusCode {
-						return metric.GetCounter().GetValue()
+						total += metric.GetCounter().GetValue()
 					}
 				}
 			}
 		}
 	}
-	return 0
+	return total
 }
 
 func TestWithDialTimeout(t *testing.T) {

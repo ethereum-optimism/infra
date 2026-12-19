@@ -248,20 +248,20 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 			"method", method,
 			"tx_count", len(txs),
 			"max_allowed", maxBundleTransactions)
-		txValidationResultsTotal.WithLabelValues(method, "invalid").Inc()
+		recordTxValidationResult(ctx, method, "invalid")
 		return ErrInvalidParams(fmt.Sprintf("bundle contains %d transactions, maximum allowed is %d", len(txs), maxBundleTransactions))
 	}
 
 	txsWithSenders, err := buildTxsWithSenders(ctx, txs)
 	if err != nil {
-		txValidationResultsTotal.WithLabelValues(method, "invalid").Inc()
+		recordTxValidationResult(ctx, method, "invalid")
 		return err
 	}
 
 	payload, err := buildValidationPayload(txsWithSenders)
 	if err != nil {
 		log.Error("error building validation payload", "err", err, "req_id", GetReqID(ctx))
-		txValidationResultsTotal.WithLabelValues(method, "internal_error").Inc()
+		recordTxValidationResult(ctx, method, "internal_error")
 		return ErrInternal
 	}
 
@@ -284,7 +284,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 				"tx_count", len(txs),
 				"duration", duration,
 			)
-			txValidationResultsTotal.WithLabelValues(method, "error_fail_open").Inc()
+			recordTxValidationResult(ctx, method, "error_fail_open")
 			return nil
 		}
 		log.Warn("tx validation service error, rejecting transactions (fail_open=false)",
@@ -294,7 +294,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 			"tx_count", len(txs),
 			"duration", duration,
 		)
-		txValidationResultsTotal.WithLabelValues(method, "error_fail_closed").Inc()
+		recordTxValidationResult(ctx, method, "error_fail_closed")
 		return ErrTransactionRejected // the fail_closed behaviour is about rejecting the transaction
 	}
 
@@ -310,7 +310,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 				"tx_count", len(txs),
 				"duration", duration,
 			)
-			txValidationResultsTotal.WithLabelValues(method, "rejected").Inc()
+			recordTxValidationResult(ctx, method, "rejected")
 			return ErrTransactionRejected
 		}
 	}
@@ -329,7 +329,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 				"tx_count", len(txs),
 				"duration", duration,
 			)
-			txValidationResultsTotal.WithLabelValues(method, "missing_verdict_allowed").Inc()
+			recordTxValidationResult(ctx, method, "missing_verdict_allowed")
 			return nil
 		}
 		log.Warn("tx validation response missing verdicts, rejecting transactions",
@@ -340,7 +340,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 			"tx_count", len(txs),
 			"duration", duration,
 		)
-		txValidationResultsTotal.WithLabelValues(method, "missing_verdict_rejected").Inc()
+		recordTxValidationResult(ctx, method, "missing_verdict_rejected")
 		return ErrTransactionRejected
 	}
 
@@ -350,7 +350,7 @@ func (m *txMiddlewareModule) validate(ctx context.Context, method string, txs []
 		"tx_count", len(txs),
 		"duration", duration,
 	)
-	txValidationResultsTotal.WithLabelValues(method, "passed").Inc()
+	recordTxValidationResult(ctx, method, "passed")
 	return nil
 }
 
