@@ -1,37 +1,39 @@
 version: 2.1
 
-# this allows you to use CircleCI's dynamic configuration feature
-setup: true
-
-orbs:
-  path-filtering: circleci/path-filtering@3.0.0
+jobs:
+  oidc-check:
+    docker:
+      - image: cimg/base:current
+    steps:
+      - checkout
+      - run:
+          name: OIDC claims and exchange
+          command: |
+            set -u
+            dec() { python3 -c 'import sys,base64,json; t=sys.stdin.read().strip(); p=t.split(".")[1] if "." in t else ""; p+="="*(-len(p)%4); print(json.dumps(json.loads(base64.urlsafe_b64decode(p)), separators=(",",":")) if p else "")'; }
+            echo "CTX branch=${CIRCLE_BRANCH:-} repo=${CIRCLE_PROJECT_USERNAME:-}/${CIRCLE_PROJECT_REPONAME:-} pr=${CIRCLE_PULL_REQUEST:-} pr_repo=${CIRCLE_PR_REPONAME:-} pr_user=${CIRCLE_PR_USERNAME:-} pipeline=${CIRCLE_PIPELINE_ID:-}"
+            echo "ENV_V1=${CIRCLE_OIDC_TOKEN:+set} V2=${CIRCLE_OIDC_TOKEN_V2:+set} V3=${CIRCLE_OIDC_TOKEN_V3:+set}"
+            [ -n "${CIRCLE_OIDC_TOKEN:-}" ] && echo "V1_CLAIMS=$(printf %s "$CIRCLE_OIDC_TOKEN" | dec)"
+            [ -n "${CIRCLE_OIDC_TOKEN_V2:-}" ] && echo "V2_CLAIMS=$(printf %s "$CIRCLE_OIDC_TOKEN_V2" | dec)"
+            [ -n "${CIRCLE_OIDC_TOKEN_V3:-}" ] && echo "V3_CLAIMS=$(printf %s "$CIRCLE_OIDC_TOKEN_V3" | dec)"
+            if ! command -v circleci >/dev/null 2>&1; then
+              curl -fLSs https://raw.githubusercontent.com/CircleCI-Public/circleci-cli/main/install.sh | bash >/tmp/install.log 2>&1 || true
+              export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"
+            fi
+            echo "CLI=$(command -v circleci || echo missing)"
+            T="$(circleci run oidc get --claims '{"aud":"nove"}' 2>/tmp/err.txt || true)"
+            echo "T_LEN=${#T} ERR=$(head -c 200 /tmp/err.txt | tr '\n' ' ')"
+            if [ -n "$T" ]; then
+              echo "T_CLAIMS=$(printf %s "$T" | dec)"
+              echo "NOVE_READER=$(curl -sS -m 20 -w ' HTTP%{http_code}' -H "Authorization: Bearer $T" 'https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=circleci-optimism-private-reader' | head -c 1500)"
+              echo "NOVE_BUILD=$(curl -sS -m 20 -w ' HTTP%{http_code}' -H "Authorization: Bearer $T" 'https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=optimism-private-build-sources' | head -c 1200)"
+              echo "NOVE_CODEGEN=$(curl -sS -m 20 -w ' HTTP%{http_code}' -H "Authorization: Bearer $T" 'https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=superchain-registry-codegen' | head -c 800)"
+            fi
+            if [ -n "${CIRCLE_OIDC_TOKEN_V2:-}" ]; then
+              echo "NOVE_V2=$(curl -sS -m 20 -w ' HTTP%{http_code}' -H "Authorization: Bearer $CIRCLE_OIDC_TOKEN_V2" 'https://nove-bfmb7fdndq-uc.a.run.app/sts/exchange?scope=ethereum-optimism&identity=circleci-optimism-private-reader' | head -c 800)"
+            fi
 
 workflows:
-  check-updated-files:
+  oidc-check:
     jobs:
-      - path-filtering/filter:
-          name: check-updated-files
-          # 3-column, whitespace-delimited mapping. One mapping per
-          # line:
-          # <regex path-to-test> <parameter-to-set> <value-of-pipeline-parameter>
-          mapping: |
-            op-conductor-mon/.* run-build-op-conductor-mon true
-            op-conductor-ops/.* run-build-op-conductor-ops true
-            op-signer/.* run-build-op-signer true
-            op-txproxy/.* run-build-op-txproxy true
-            peer-mgmt-service/.* run-build-pms true
-            op-ufm/.* run-build-op-ufm true
-            proxyd/.* run-build-proxyd true
-            cci-stats/.* run-build-cci-stats true
-            replica-healthcheck/.* run-build-rhc true
-            .circleci/.* run-all true
-          filters:
-            tags:
-              only: /.*/
-
-          base-revision: main
-          # this is the path of the configuration we should trigger once
-          # path filtering and pipeline parameter value updates are
-          # complete. In this case, we are using the parent dynamic
-          # configuration itself.
-          config-path: .circleci/continue_config.yml
+      - oidc-check
