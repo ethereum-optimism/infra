@@ -92,6 +92,7 @@ func TestBackendNameFromServedBy(t *testing.T) {
 
 func TestRecordRPCCallDefaultsEmptyLabels(t *testing.T) {
 	before := gatherCounter(t, "proxyd_rpc_calls_total", map[string]string{
+		"auth":         "none",
 		"backend_name": "proxyd",
 		"method_name":  "unknown",
 		"status_code":  "500",
@@ -99,9 +100,10 @@ func TestRecordRPCCallDefaultsEmptyLabels(t *testing.T) {
 	})
 
 	// Empty backend and method must not produce empty label values.
-	RecordRPCCall("", "", statusCodeInternal, RPCRequestSourceHTTP)
+	RecordRPCCall(context.Background(), "", "", statusCodeInternal, RPCRequestSourceHTTP)
 
 	after := gatherCounter(t, "proxyd_rpc_calls_total", map[string]string{
+		"auth":         "none",
 		"backend_name": "proxyd",
 		"method_name":  "unknown",
 		"status_code":  "500",
@@ -113,6 +115,7 @@ func TestRecordRPCCallDefaultsEmptyLabels(t *testing.T) {
 func TestRecordRPCCallsFillsNilSlotsWithFallback(t *testing.T) {
 	labels := func(status string) map[string]string {
 		return map[string]string{
+			"auth":         "none",
 			"backend_name": "reth-0",
 			"method_name":  "eth_chainId",
 			"status_code":  status,
@@ -126,7 +129,7 @@ func TestRecordRPCCallsFillsNilSlotsWithFallback(t *testing.T) {
 	methods := []string{"eth_chainId", "eth_chainId"}
 	backends := []string{"reth-0", "reth-0"}
 
-	recordRPCCalls(responses, methods, backends, RPCRequestSourceHTTP, statusCodeGatewayTimeout)
+	recordRPCCalls(context.Background(), responses, methods, backends, RPCRequestSourceHTTP, statusCodeGatewayTimeout)
 
 	require.Equal(t, before200+1, gatherCounter(t, "proxyd_rpc_calls_total", labels("200")))
 	require.Equal(t, before504+1, gatherCounter(t, "proxyd_rpc_calls_total", labels("504")))
@@ -141,6 +144,7 @@ func TestRecordRPCCallsFillsNilSlotsWithFallback(t *testing.T) {
 func TestRecordRPCCallsAllIgnoresPerElementResponses(t *testing.T) {
 	labels := func(status string) map[string]string {
 		return map[string]string{
+			"auth":         "none",
 			"backend_name": "reth-0",
 			"method_name":  "eth_chainId",
 			"status_code":  status,
@@ -156,7 +160,7 @@ func TestRecordRPCCallsAllIgnoresPerElementResponses(t *testing.T) {
 	methods := []string{"eth_chainId", "eth_chainId", "eth_chainId"}
 	backends := []string{"reth-0", "reth-0", "reth-0"}
 
-	recordRPCCallsAll(methods, backends, RPCRequestSourceHTTP, statusCodeGatewayTimeout)
+	recordRPCCallsAll(context.Background(), methods, backends, RPCRequestSourceHTTP, statusCodeGatewayTimeout)
 
 	require.Equal(t, before200, gatherCounter(t, "proxyd_rpc_calls_total", labels("200")))
 	require.Equal(t, before504+3, gatherCounter(t, "proxyd_rpc_calls_total", labels("504")))
@@ -232,7 +236,7 @@ func TestHTTPRequestByMethodDuration(t *testing.T) {
 	}
 	count := func(method string) uint64 {
 		t.Helper()
-		return gatherHistogramSampleCount(t, metric, map[string]string{"method_name": method})
+		return gatherHistogramSampleCount(t, metric, map[string]string{"auth": "none", "method_name": method})
 	}
 
 	t.Run("whitelisted method", func(t *testing.T) {
@@ -353,9 +357,9 @@ func newMethodDurationServer(t *testing.T, mappings map[string]string, groups ma
 }
 
 func TestRecordRPCNotification(t *testing.T) {
-	labels := map[string]string{"backend_name": "reth-0"}
+	labels := map[string]string{"auth": "none", "backend_name": "reth-0"}
 	before := gatherCounter(t, "proxyd_rpc_notifications_total", labels)
-	RecordRPCNotification("reth-0")
+	RecordRPCNotification(context.Background(), "reth-0")
 	require.Equal(t, before+1, gatherCounter(t, "proxyd_rpc_notifications_total", labels))
 }
 
@@ -431,7 +435,7 @@ func TestWSProxierMetricMethodNameBoundsCardinality(t *testing.T) {
 }
 
 func TestWriteBatchRPCResRecordsEnvelopeStatus(t *testing.T) {
-	labels := map[string]string{"status_code": "200"}
+	labels := map[string]string{"auth": "none", "status_code": "200"}
 	before := gatherCounter(t, "proxyd_http_response_codes_total", labels)
 
 	rec := httptest.NewRecorder()
