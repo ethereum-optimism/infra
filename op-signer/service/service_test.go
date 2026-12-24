@@ -241,6 +241,11 @@ func TestSignBlockPayload(t *testing.T) {
 	missingPayloadHashV2 := blockPayloadArgsV2
 	missingPayloadHashV2.PayloadHash = common.Hash{}
 
+	unknownDomain := blockPayloadArgs
+	unknownDomain.Domain = [32]byte{1}
+	unknownDomainV2 := blockPayloadArgsV2
+	unknownDomainV2.Domain = unknownDomain.Domain
+
 	random := common.HexToAddress("1234")
 	invalidSender := blockPayloadArgs
 	invalidSender.SenderAddress = &random
@@ -261,6 +266,7 @@ func TestSignBlockPayload(t *testing.T) {
 
 		{"chainId not specified", missingChainId, missingChainIdV2, signingHash.Bytes(), "client.oplabs.co", "keyName", -32012},
 		{"invalid chainId", blockPayloadArgs, blockPayloadArgsV2, signingHash.Bytes(), "invalid-chainId-client.oplabs.co", "keyName", -32013},
+		{"unknown domain", unknownDomain, unknownDomainV2, signingHash.Bytes(), "client.oplabs.co", "keyName", -32013},
 		{"payload hash not specified", missingPayloadHash, missingPayloadHashV2, signingHash.Bytes(), "client.oplabs.co", "keyName", -32012},
 
 		{"unspecified sender", blockPayloadArgs, blockPayloadArgsV2, signingHash.Bytes(), "unspecified-sender-client.oplabs.co", "keyName", 403},
