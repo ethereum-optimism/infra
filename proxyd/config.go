@@ -141,6 +141,8 @@ type BackendOptions struct {
 	DialTimeoutMilliseconds int `toml:"dial_timeout_milliseconds"`
 	// Per-backend cap on in-flight consensus-poller requests; 0 keeps the default of 10.
 	PollerConcurrencyLimit int `toml:"poller_concurrency_limit"`
+	// Window over which latency and error rate are averaged for the thresholds above; 0 keeps 5m.
+	HealthWindow TOMLDuration `toml:"health_window"`
 }
 
 type BackendConfig struct {

@@ -240,6 +240,9 @@ func Start(config *Config) (*Server, func(), error) {
 		if config.BackendOptions.PollerConcurrencyLimit > 0 {
 			opts = append(opts, WithPollerConcurrencyLimit(config.BackendOptions.PollerConcurrencyLimit))
 		}
+		if config.BackendOptions.HealthWindow > 0 {
+			opts = append(opts, WithHealthWindow(time.Duration(config.BackendOptions.HealthWindow)))
+		}
 		if cfg.MaxRPS != 0 {
 			opts = append(opts, WithMaxRPS(cfg.MaxRPS))
 		}

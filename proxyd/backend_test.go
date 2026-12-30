@@ -401,3 +401,19 @@ func TestOverrideKeepsPollerClientInSync(t *testing.T) {
 	require.Same(t, be.client.Transport, be.pollerClient.Transport)
 	require.Equal(t, 3*time.Second, be.pollerClient.Timeout)
 }
+
+func TestWithHealthWindow(t *testing.T) {
+	t.Run("a slow sample stops failing IsHealthy once it ages out of the window", func(t *testing.T) {
+		be := NewBackend("be", "http://127.0.0.1:1", "", nil, WithHealthWindow(time.Second), WithMaxLatencyThreshold(10*time.Second))
+		be.latencySlidingWindow.Add(float64(30 * time.Second))
+		require.False(t, be.IsHealthy())
+		require.Eventually(t, be.IsHealthy, 5*time.Second, 50*time.Millisecond)
+	})
+
+	t.Run("windows under 1s keep the default", func(t *testing.T) {
+		be := NewBackend("be", "http://127.0.0.1:1", "", nil)
+		def := be.latencySlidingWindow
+		be.Override(WithHealthWindow(500 * time.Millisecond))
+		require.Same(t, def, be.latencySlidingWindow)
+	})
+}
