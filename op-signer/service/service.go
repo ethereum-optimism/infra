@@ -290,6 +290,12 @@ func (s *OpsignerService) signBlockPayload(
 		return nil, &UnauthorizedBlockPayloadError{"unexpected from address"}
 	}
 
+	if msg.Domain != signer.SigningDomainBlocksV1 {
+		s.logger.Warn("user is trying to sign a block payload with an unknown domain", "request", msg.Domain)
+		labels["error"] = "sign_error"
+		return nil, &UnauthorizedBlockPayloadError{"unexpected domain"}
+	}
+
 	if msg.ChainID != eth.ChainIDFromUInt64(authConfig.ChainID) {
 		s.logger.Warn("user is trying to sign a block payload for a different chainID than the actual signer's chainID",
 			"provider", authConfig.ChainID, "request", msg.ChainID)
