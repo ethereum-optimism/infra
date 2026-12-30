@@ -237,6 +237,9 @@ func Start(config *Config) (*Server, func(), error) {
 		if config.BackendOptions.MaxErrorRateThreshold > 0 {
 			opts = append(opts, WithMaxErrorRateThreshold(config.BackendOptions.MaxErrorRateThreshold))
 		}
+		if config.BackendOptions.PollerConcurrencyLimit > 0 {
+			opts = append(opts, WithPollerConcurrencyLimit(config.BackendOptions.PollerConcurrencyLimit))
+		}
 		if cfg.MaxRPS != 0 {
 			opts = append(opts, WithMaxRPS(cfg.MaxRPS))
 		}

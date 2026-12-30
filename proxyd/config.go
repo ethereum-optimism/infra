@@ -139,6 +139,8 @@ type BackendOptions struct {
 	MaxErrorRateThreshold       float64      `toml:"max_error_rate_threshold"`
 	// Max TCP connect time to a backend; 0 keeps Go's 30s default.
 	DialTimeoutMilliseconds int `toml:"dial_timeout_milliseconds"`
+	// Per-backend cap on in-flight consensus-poller requests; 0 keeps the default of 10.
+	PollerConcurrencyLimit int `toml:"poller_concurrency_limit"`
 }
 
 type BackendConfig struct {

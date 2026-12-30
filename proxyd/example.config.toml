@@ -70,6 +70,9 @@ max_degraded_latency_threshold = "10s"
 max_error_rate_threshold = 0.3
 # Maximum TCP connect time to a backend, default Go's 30s. Can be set per backend too.
 # dial_timeout_milliseconds = 2000
+# Maximum in-flight consensus-poller requests per backend, default 10. Separate from
+# max_concurrent_rpcs, so client traffic cannot delay the poller's health checks.
+# poller_concurrency_limit = 10
 
 [backends]
 # A map of backends by name.

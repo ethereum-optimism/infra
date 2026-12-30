@@ -105,8 +105,7 @@ func TestSemaphoreTimeoutNotCountedAsBackendError(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	var res RPCRes
-	err := be.ForwardRPC(ctx, &res, "1", "eth_chainId")
+	_, err := be.doForward(ctx, []*RPCReq{{ID: []byte("1"), Method: "eth_chainId"}}, false)
 
 	require.ErrorIs(t, err, ErrTooManyRequests)
 	require.Zero(t, be.intermittentErrorsSlidingWindow.Sum())
@@ -345,4 +344,60 @@ func TestDoForwardLatencyExcludesSemaphoreWait(t *testing.T) {
 	latency := time.Duration(backend.latencySlidingWindow.Avg())
 	require.Positive(t, latency)
 	require.LessOrEqual(t, latency, sinceRelease)
+}
+
+// Poller requests and client requests do not share concurrency slots.
+func TestPollerAndClientSemaphoresAreIndependent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","result":"0x1","id":1}`))
+	}))
+	defer server.Close()
+
+	t.Run("exhausted client semaphore does not block the poller", func(t *testing.T) {
+		clientSem := semaphore.NewWeighted(1)
+		require.True(t, clientSem.TryAcquire(1))
+		be := NewBackend("be", server.URL, "", clientSem)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var res RPCRes
+		require.NoError(t, be.ForwardPollerRPC(ctx, &res, "1", "eth_chainId"))
+	})
+
+	t.Run("exhausted poller semaphore does not block client traffic", func(t *testing.T) {
+		be := NewBackend("be", server.URL, "", semaphore.NewWeighted(10))
+		for i := 0; i < defaultPollerConcurrencyLimit; i++ {
+			require.True(t, be.pollerClient.sem.TryAcquire(1))
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := be.doForward(ctx, []*RPCReq{{ID: []byte("1"), Method: "eth_chainId"}}, false)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+	})
+}
+
+func TestWithPollerConcurrencyLimit(t *testing.T) {
+	t.Run("overrides the default limit", func(t *testing.T) {
+		be := NewBackend("be", "http://127.0.0.1:1", "", nil, WithPollerConcurrencyLimit(2))
+		require.True(t, be.pollerClient.sem.TryAcquire(2))
+		require.False(t, be.pollerClient.sem.TryAcquire(1))
+	})
+
+	t.Run("non-positive limit is a no-op", func(t *testing.T) {
+		be := NewBackend("be", "http://127.0.0.1:1", "", nil, WithPollerConcurrencyLimit(0))
+		require.True(t, be.pollerClient.sem.TryAcquire(defaultPollerConcurrencyLimit))
+	})
+}
+
+// Options applied after construction reach pollerClient too.
+func TestOverrideKeepsPollerClientInSync(t *testing.T) {
+	be := NewBackend("be", "http://127.0.0.1:1", "", nil)
+	be.Override(WithDialTimeout(time.Second), WithTimeout(3*time.Second))
+
+	require.NotNil(t, be.client.Transport)
+	require.Same(t, be.client.Transport, be.pollerClient.Transport)
+	require.Equal(t, 3*time.Second, be.pollerClient.Timeout)
 }
