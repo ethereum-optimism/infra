@@ -939,8 +939,9 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 		httpReq.Header.Set(name, value)
 	}
 
-	start := time.Now()
-	httpRes, err := b.client.DoLimited(httpReq)
+	// Timed from slot acquisition; queue wait is not backend latency.
+	var requestStarted time.Time
+	httpRes, err := b.client.DoLimited(httpReq, func() { requestStarted = time.Now() })
 	if httpRes != nil && httpRes.Body != nil {
 		defer httpRes.Body.Close()
 	}
@@ -1034,7 +1035,7 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 			res.Error.HTTPErrorCode = httpRes.StatusCode
 		}
 	}
-	duration := time.Since(start)
+	duration := time.Since(requestStarted)
 	b.latencySlidingWindow.Add(float64(duration))
 	RecordBackendNetworkLatencyAverageSlidingWindow(b, time.Duration(b.latencySlidingWindow.Avg()))
 	RecordBackendNetworkErrorRateSlidingWindow(b, b.ErrorRate())
@@ -2013,8 +2014,13 @@ type LimitedHTTPClient struct {
 	backendName string
 }
 
-func (c *LimitedHTTPClient) DoLimited(req *http.Request) (*http.Response, error) {
+// DoLimited executes req. onAcquired, if non-nil, runs just before the request
+// is sent, after any wait for a concurrency slot.
+func (c *LimitedHTTPClient) DoLimited(req *http.Request, onAcquired func()) (*http.Response, error) {
 	if c.sem == nil {
+		if onAcquired != nil {
+			onAcquired()
+		}
 		return c.Do(req)
 	}
 
@@ -2028,6 +2034,9 @@ func (c *LimitedHTTPClient) DoLimited(req *http.Request) (*http.Response, error)
 		return nil, fmt.Errorf("%w %w", ErrTooManyRequests, err)
 	}
 	defer c.sem.Release(1)
+	if onAcquired != nil {
+		onAcquired()
+	}
 	return c.Do(req)
 }
 

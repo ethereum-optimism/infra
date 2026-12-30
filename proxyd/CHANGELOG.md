@@ -25,6 +25,7 @@
 - Treat a `null` element in a backend's batch response as a bad response instead of panicking with a nil pointer dereference, which crashed the whole process.
 - Consensus HA: a leader that fails to read or extend its Redis lock now steps down even when releasing the lock also fails (e.g. another node already took it). Previously it kept believing it was leader, stopped following the shared state, and served a frozen block head indefinitely.
 - Return an invalid params error for `eth_getLogs` and `eth_newFilter` requests that omit the filter object, and recover from panics while processing WebSocket requests.
+- Backend latency is now measured from when a request gets a `max_concurrent_rpcs` slot instead of from before it waits for one. Time queued for a slot under load was counted as backend latency, so healthy backends could cross `max_latency_threshold` and be marked unhealthy and banned from consensus. `proxyd_backend_avg_latency` therefore no longer rises when the limiter saturates; `proxyd_rpc_backend_request_duration_seconds` still includes the wait.
 
 ## 3.14.1
 

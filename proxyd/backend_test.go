@@ -47,7 +47,7 @@ func TestLimitedHTTPClientDoLimited(t *testing.T) {
 		req, err := http.NewRequest("GET", server.URL, nil)
 		require.NoError(t, err)
 
-		resp, err := client.DoLimited(req)
+		resp, err := client.DoLimited(req, nil)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		resp.Body.Close()
@@ -64,7 +64,7 @@ func TestLimitedHTTPClientDoLimited(t *testing.T) {
 		req, err := http.NewRequest("GET", server.URL, nil)
 		require.NoError(t, err)
 
-		resp, err := client.DoLimited(req)
+		resp, err := client.DoLimited(req, nil)
 		if resp != nil {
 			defer resp.Body.Close()
 		}
@@ -79,7 +79,7 @@ func TestLimitedHTTPClientDoLimited(t *testing.T) {
 		req, err = http.NewRequestWithContext(ctx, "GET", server.URL, nil)
 		require.NoError(t, err)
 
-		resp, err = client.DoLimited(req)
+		resp, err = client.DoLimited(req, nil)
 		if resp != nil {
 			defer resp.Body.Close()
 		}
@@ -315,4 +315,34 @@ func TestWithDialTimeout(t *testing.T) {
 		be := NewBackend("be", "http://127.0.0.1:1", "", nil, WithDialTimeout(0))
 		require.Nil(t, be.client.Transport)
 	})
+}
+
+// Latency recorded by doForward excludes time queued for a concurrency-limiter slot.
+func TestDoForwardLatencyExcludesSemaphoreWait(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","result":"0x1","id":1}`))
+	}))
+	defer server.Close()
+
+	sem := semaphore.NewWeighted(1)
+	require.True(t, sem.TryAcquire(1)) // hold the only slot
+
+	backend := NewBackend("test-backend", server.URL, "", sem)
+
+	releasedAt := make(chan time.Time, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		releasedAt <- time.Now()
+		sem.Release(1)
+	}()
+
+	_, err := backend.doForward(context.Background(), []*RPCReq{{ID: []byte("1"), Method: "eth_blockNumber"}}, false)
+	require.NoError(t, err)
+	sinceRelease := time.Since(<-releasedAt)
+
+	// The timer starts after the slot is acquired, which is after the release.
+	latency := time.Duration(backend.latencySlidingWindow.Avg())
+	require.Positive(t, latency)
+	require.LessOrEqual(t, latency, sinceRelease)
 }
