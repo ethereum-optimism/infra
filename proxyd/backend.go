@@ -33,6 +33,9 @@ import (
 )
 
 const (
+	// defaultPollerConcurrencyLimit caps in-flight consensus-poller requests per backend.
+	defaultPollerConcurrencyLimit = 10
+
 	JSONRPCVersion = "2.0"
 	// JSONRPCErrorInternal is geth's implementation-defined server error code;
 	// jsonRPCSpecInternalError is the JSON-RPC 2.0 spec "Internal error" code.
@@ -373,14 +376,18 @@ func ErrInvalidParams(msg string) *RPCErr {
 }
 
 type Backend struct {
-	Name                 string
-	rpcURL               string
-	receiptsTarget       string
-	wsURL                string
-	authUsername         string
-	authPassword         string
-	headers              map[string]string
-	client               *LimitedHTTPClient
+	Name           string
+	rpcURL         string
+	receiptsTarget string
+	wsURL          string
+	authUsername   string
+	authPassword   string
+	headers        map[string]string
+	client         *LimitedHTTPClient
+	// pollerClient serves ForwardPollerRPC. It shares client's transport and
+	// timeout but not its concurrency limit, so client traffic that saturates
+	// max_concurrent_rpcs cannot delay the poller's health checks.
+	pollerClient         *LimitedHTTPClient
 	dialer               *websocket.Dialer
 	maxRetries           int
 	maxResponseSize      int64
@@ -444,6 +451,16 @@ func WithTimeout(timeout time.Duration) BackendOpt {
 func WithMaxRetries(retries int) BackendOpt {
 	return func(b *Backend) {
 		b.maxRetries = retries
+	}
+}
+
+// WithPollerConcurrencyLimit sets pollerClient's concurrency limit; limit <= 0 keeps the default.
+func WithPollerConcurrencyLimit(limit int) BackendOpt {
+	return func(b *Backend) {
+		if limit <= 0 {
+			return
+		}
+		b.pollerClient.sem = semaphore.NewWeighted(int64(limit))
 	}
 }
 
@@ -651,6 +668,11 @@ func NewBackend(
 			sem:         rpcSemaphore,
 			backendName: name,
 		},
+		pollerClient: &LimitedHTTPClient{
+			Client:      http.Client{Timeout: 5 * time.Second},
+			sem:         semaphore.NewWeighted(defaultPollerConcurrencyLimit),
+			backendName: name,
+		},
 		dialer: &websocket.Dialer{},
 
 		maxLatencyThreshold:         10 * time.Second,
@@ -678,6 +700,9 @@ func (b *Backend) Override(opts ...BackendOpt) {
 	for _, opt := range opts {
 		opt(b)
 	}
+	// pollerClient differs from client only in its concurrency limit.
+	b.pollerClient.Transport = b.client.Transport
+	b.pollerClient.Timeout = b.client.Timeout
 }
 
 func (b *Backend) Forward(ctx context.Context, reqs []*RPCReq, isBatch bool) ([]*RPCRes, error) {
@@ -811,8 +836,9 @@ func (b *Backend) ProxyWS(clientConn *websocket.Conn, methodWhitelist *StringSet
 	}), nil
 }
 
-// ForwardRPC makes a call directly to a backend and populate the response into `res`
-func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method string, params ...any) error {
+// ForwardPollerRPC sends a consensus-poller request to the backend through pollerClient
+// and populates the response into `res`.
+func (b *Backend) ForwardPollerRPC(ctx context.Context, res *RPCRes, id string, method string, params ...any) error {
 	jsonParams, err := json.Marshal(params)
 	if err != nil {
 		return err
@@ -825,7 +851,7 @@ func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method
 		ID:      []byte(id),
 	}
 
-	slicedRes, err := b.doForward(ctx, []*RPCReq{&rpcReq}, false)
+	slicedRes, err := b.doForwardWithClient(ctx, []*RPCReq{&rpcReq}, false, b.pollerClient)
 	if err != nil {
 		return err
 	}
@@ -842,6 +868,11 @@ func (b *Backend) ForwardRPC(ctx context.Context, res *RPCRes, id string, method
 }
 
 func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool) ([]*RPCRes, error) {
+	return b.doForwardWithClient(ctx, rpcReqs, isBatch, b.client)
+}
+
+// doForwardWithClient is doForward gated by the given client's concurrency limit.
+func (b *Backend) doForwardWithClient(ctx context.Context, rpcReqs []*RPCReq, isBatch bool, client *LimitedHTTPClient) ([]*RPCRes, error) {
 	// we are concerned about network error rates, so we record 1 request independently of how many are in the batch
 	b.networkRequestsSlidingWindow.Incr()
 
@@ -941,7 +972,7 @@ func (b *Backend) doForward(ctx context.Context, rpcReqs []*RPCReq, isBatch bool
 
 	// Timed from slot acquisition; queue wait is not backend latency.
 	var requestStarted time.Time
-	httpRes, err := b.client.DoLimited(httpReq, func() { requestStarted = time.Now() })
+	httpRes, err := client.DoLimited(httpReq, func() { requestStarted = time.Now() })
 	if httpRes != nil && httpRes.Body != nil {
 		defer httpRes.Body.Close()
 	}

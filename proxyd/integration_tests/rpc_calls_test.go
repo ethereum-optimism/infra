@@ -243,7 +243,7 @@ func TestRPCCallsAttributesCacheHitsToCache(t *testing.T) {
 
 // TestRPCCallsExcludesConsensusPoller deviates from a "send no traffic, assert
 // zero" version of this test: with no poller traffic at all, the assertions
-// below would hold vacuously regardless of whether ForwardRPC/doForward were
+// below would hold vacuously regardless of whether ForwardPollerRPC/doForward were
 // ever instrumented, which would make the test worthless against a regression.
 // Instead this actually drives one full consensus-poller update cycle against a
 // mock backend that answers eth_getBlockByNumber/net_peerCount/eth_syncing
@@ -286,7 +286,7 @@ func TestRPCCallsExcludesConsensusPoller(t *testing.T) {
 
 	// Drive one full poll cycle. This calls net_peerCount, eth_syncing, and
 	// eth_getBlockByNumber (latest/safe/finalized) against the backend via
-	// Backend.ForwardRPC -> Backend.doForward, entering none of the three
+	// Backend.ForwardPollerRPC -> Backend.doForward, entering none of the three
 	// instrumentation sites (handleBatchRPC, the WS request/response path, or
 	// the WS relay path).
 	ctx := context.Background()
