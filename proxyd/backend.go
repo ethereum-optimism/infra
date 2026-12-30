@@ -587,6 +587,20 @@ func WithMaxErrorRateThreshold(maxErrorRateThreshold float64) BackendOpt {
 	}
 }
 
+// WithHealthWindow sets how far back latency and error rate are averaged for the
+// health thresholds. A shorter window lets a backend that has recovered pass
+// IsHealthy sooner after a ban; window < 1s keeps the default.
+func WithHealthWindow(window time.Duration) BackendOpt {
+	return func(b *Backend) {
+		if window < time.Second {
+			return
+		}
+		b.latencySlidingWindow = sw.NewSlidingWindow(sw.WithWindowLength(window))
+		b.networkRequestsSlidingWindow = sw.NewSlidingWindow(sw.WithWindowLength(window))
+		b.intermittentErrorsSlidingWindow = sw.NewSlidingWindow(sw.WithWindowLength(window))
+	}
+}
+
 func WithConsensusReceiptTarget(receiptsTarget string) BackendOpt {
 	return func(b *Backend) {
 		b.receiptsTarget = receiptsTarget

@@ -68,6 +68,10 @@ max_latency_threshold = "30s"
 max_degraded_latency_threshold = "10s"
 # Maximum error rate accepted to serve requests, default 0.5 (i.e. 50%)
 max_error_rate_threshold = 0.3
+# Window over which latency and error rate are averaged for the two thresholds above,
+# default 5m. A backend banned for failing them stays banned until its bad samples age
+# out of this window, so a shorter window lets a recovered backend back in sooner.
+# health_window = "1m"
 # Maximum TCP connect time to a backend, default Go's 30s. Can be set per backend too.
 # dial_timeout_milliseconds = 2000
 # Maximum in-flight consensus-poller requests per backend, default 10. Separate from
