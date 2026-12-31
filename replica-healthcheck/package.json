@@ -80,7 +80,7 @@
   "resolutions": {
     "@babel/core": "7.29.6",
     "@eslint/plugin-kit": "0.3.4",
-    "**/@istanbuljs/load-nyc-config/js-yaml": "3.15.2",
+    "**/@istanbuljs/load-nyc-config/js-yaml": "3.15.3",
     "ajv": "6.14.0",
     "body-parser": "1.20.9",
     "bn.js": "5.2.3",
@@ -92,7 +92,7 @@
     "linkify-it": "5.0.2",
     "lodash": "4.18.1",
     "markdown-it": "14.3.3",
-    "markdownlint-cli2/js-yaml": "4.3.2",
+    "markdownlint-cli2/js-yaml": "4.3.3",
     "mocha/minimatch": "11.0.9",
     "morgan": "1.12.1",
     "on-headers": "1.1.0",
