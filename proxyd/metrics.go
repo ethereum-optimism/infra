@@ -113,8 +113,9 @@ var (
 	rpcInteropValidationsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "rpc_interop_validations_total",
-		Help:      "Count of interop transactions by validation result (passed, filtered, errored, failsafe) and reason.",
+		Help:      "Count of interop transactions by auth alias, validation result (passed, filtered, errored, failsafe) and reason.",
 	}, []string{
+		"auth",
 		"result",
 		"reason",
 		"strategy",
@@ -123,8 +124,9 @@ var (
 	txValidationResultsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "tx_validation_results_total",
-		Help:      "Count of tx validation middleware checks by method and result (passed, rejected, error_fail_open, error_fail_closed, missing_verdict_rejected, missing_verdict_allowed, invalid, internal_error).",
+		Help:      "Count of tx validation middleware checks by auth alias, method and result (passed, rejected, error_fail_open, error_fail_closed, missing_verdict_rejected, missing_verdict_allowed, invalid, internal_error).",
 	}, []string{
+		"auth",
 		"method",
 		"result",
 	})
@@ -205,8 +207,9 @@ var (
 	httpResponseCodesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "http_response_codes_total",
-		Help:      "Count of total HTTP response codes.",
+		Help:      "Count of total HTTP response codes, by auth alias (\"none\" for requests without one, including 401s).",
 	}, []string{
+		"auth",
 		"status_code",
 	})
 
@@ -227,8 +230,10 @@ var (
 		Help: "Count of client-initiated JSON-RPC calls by the outcome the client received. " +
 			"One increment per call: batch elements are counted individually, as is each WS frame. " +
 			"Recorded after retries and failover, so it reflects what the client saw. " +
-			"Excludes consensus-poller traffic.",
+			"Excludes consensus-poller traffic. " +
+			"auth is the caller's [authentication] alias, or \"none\".",
 	}, []string{
+		"auth",
 		"backend_name",
 		"method_name",
 		"status_code",
@@ -238,8 +243,9 @@ var (
 	rpcNotificationsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "rpc_notifications_total",
-		Help:      "Count of client-bound WS subscription notifications delivered.",
+		Help:      "Count of client-bound WS subscription notifications delivered, by auth alias.",
 	}, []string{
+		"auth",
 		"backend_name",
 	})
 
@@ -261,9 +267,11 @@ var (
 		Name:      "http_request_by_method_duration_seconds",
 		Help: "Histogram of HTTP JSON-RPC request durations by method. " +
 			"Includes body read, response write; batches use method_name='<batch>', unknowns use 'unknown'. " +
-			"Label bounded by rpc_method_mappings. Excludes websockets and /healthz.",
+			"Label bounded by rpc_method_mappings. Excludes websockets and /healthz. " +
+			"auth is the caller's [authentication] alias, or \"none\" (including 401s).",
 		Buckets: httpRequestByMethodDurationBuckets,
 	}, []string{
+		"auth",
 		"method_name",
 	})
 
@@ -306,24 +314,27 @@ var (
 	cacheHitsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "cache_hits_total",
-		Help:      "Number of cache hits.",
+		Help:      "Number of cache hits, by auth alias and method.",
 	}, []string{
+		"auth",
 		"method",
 	})
 
 	cacheMissesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "cache_misses_total",
-		Help:      "Number of cache misses.",
+		Help:      "Number of cache misses, by auth alias and method.",
 	}, []string{
+		"auth",
 		"method",
 	})
 
 	cacheErrorsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: MetricsNamespace,
 		Name:      "cache_errors_total",
-		Help:      "Number of cache errors.",
+		Help:      "Number of cache errors, by auth alias and method.",
 	}, []string{
+		"auth",
 		"method",
 	})
 
@@ -919,16 +930,37 @@ func RecordResponsePayloadSize(ctx context.Context, payloadSize int) {
 	responsePayloadSizesGauge.WithLabelValues(GetAuthCtx(ctx)).Observe(float64(payloadSize))
 }
 
-func RecordCacheHit(method string) {
-	cacheHitsTotal.WithLabelValues(method).Inc()
+func RecordCacheHit(ctx context.Context, method string) {
+	cacheHitsTotal.WithLabelValues(authLabel(ctx), method).Inc()
 }
 
-func RecordCacheMiss(method string) {
-	cacheMissesTotal.WithLabelValues(method).Inc()
+func RecordCacheMiss(ctx context.Context, method string) {
+	cacheMissesTotal.WithLabelValues(authLabel(ctx), method).Inc()
 }
 
-func RecordCacheError(method string) {
-	cacheErrorsTotal.WithLabelValues(method).Inc()
+func RecordCacheError(ctx context.Context, method string) {
+	cacheErrorsTotal.WithLabelValues(authLabel(ctx), method).Inc()
+}
+
+// RecordHTTPResponseCode records the HTTP status written to the client.
+func RecordHTTPResponseCode(ctx context.Context, statusCode string) {
+	httpResponseCodesTotal.WithLabelValues(authLabel(ctx), statusCode).Inc()
+}
+
+// recordTxValidationResult records one tx validation middleware outcome.
+func recordTxValidationResult(ctx context.Context, method, result string) {
+	txValidationResultsTotal.WithLabelValues(authLabel(ctx), method, result).Inc()
+}
+
+// authLabel returns the auth label value for per-caller metrics: the
+// [authentication] alias of the caller's key, or "none". A nil ctx (the request
+// was rejected before its context was built) is "none". The value is always a
+// configured alias, never the key itself, so its cardinality is bounded by config.
+func authLabel(ctx context.Context) string {
+	if ctx == nil {
+		return "none"
+	}
+	return GetAuthCtx(ctx)
 }
 
 func RecordMemoryCacheOversized() {
@@ -1195,46 +1227,47 @@ func statusCodeForRPCRes(res *RPCRes) string {
 }
 
 // RecordHTTPRequestByMethodDuration records an HTTP JSON-RPC request duration.
-func RecordHTTPRequestByMethodDuration(method string, d time.Duration) {
+// ctx may be nil when the request was rejected before its context was built.
+func RecordHTTPRequestByMethodDuration(ctx context.Context, method string, d time.Duration) {
 	if method == "" {
 		method = MethodUnknown
 	}
-	httpRequestByMethodDurationHist.WithLabelValues(method).Observe(d.Seconds())
+	httpRequestByMethodDurationHist.WithLabelValues(authLabel(ctx), method).Observe(d.Seconds())
 }
 
 // RecordRPCCall records one client-initiated JSON-RPC call and the outcome the
 // client received. Callers must pass a method name already bounded by
 // Server.metricMethodName or WSProxier.metricMethodName — never a raw
 // client-supplied method string, which is unbounded label cardinality.
-func RecordRPCCall(backendName, method, statusCode, transport string) {
+func RecordRPCCall(ctx context.Context, backendName, method, statusCode, transport string) {
 	if backendName == "" {
 		backendName = BackendProxyd
 	}
 	if method == "" {
 		method = MethodUnknown
 	}
-	rpcCallsTotal.WithLabelValues(backendName, method, statusCode, transport).Inc()
+	rpcCallsTotal.WithLabelValues(authLabel(ctx), backendName, method, statusCode, transport).Inc()
 }
 
 // RecordRPCNotification records one client-bound WS subscription notification.
-func RecordRPCNotification(backendName string) {
+func RecordRPCNotification(ctx context.Context, backendName string) {
 	if backendName == "" {
 		backendName = BackendProxyd
 	}
-	rpcNotificationsTotal.WithLabelValues(backendName).Inc()
+	rpcNotificationsTotal.WithLabelValues(authLabel(ctx), backendName).Inc()
 }
 
 // recordRPCCalls records one call per element of a handled request set. Slots
 // whose response was never filled — an early return aborted the request set —
 // are recorded with fallbackStatus, which must match the status the HTTP handler
 // goes on to write to the client.
-func recordRPCCalls(responses []*RPCRes, methods, backends []string, transport, fallbackStatus string) {
+func recordRPCCalls(ctx context.Context, responses []*RPCRes, methods, backends []string, transport, fallbackStatus string) {
 	for i := range responses {
 		status := fallbackStatus
 		if responses[i] != nil {
 			status = statusCodeForRPCRes(responses[i])
 		}
-		RecordRPCCall(backends[i], methods[i], status, transport)
+		RecordRPCCall(ctx, backends[i], methods[i], status, transport)
 	}
 }
 
@@ -1245,9 +1278,9 @@ func recordRPCCalls(responses []*RPCRes, methods, backends []string, transport, 
 // from earlier loop iterations that succeeded before a later iteration aborted
 // the whole request. Those per-element outcomes never reached the client and
 // must not be reported as successes just because their slot was filled.
-func recordRPCCallsAll(methods, backends []string, transport, statusCode string) {
+func recordRPCCallsAll(ctx context.Context, methods, backends []string, transport, statusCode string) {
 	for i := range methods {
-		RecordRPCCall(backends[i], methods[i], statusCode, transport)
+		RecordRPCCall(ctx, backends[i], methods[i], statusCode, transport)
 	}
 }
 

@@ -159,7 +159,7 @@ func TestValidateTransactions_MissingVerdict_Rejected(t *testing.T) {
 				return map[string]bool{txs[0].Hash().Hex(): false}, nil
 			}
 
-			counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_rejected")
+			counter := txValidationResultsTotal.WithLabelValues("none", "eth_sendRawTransaction", "missing_verdict_rejected")
 			before := testutil.ToFloat64(counter)
 			m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: failOpen}
 			err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
@@ -200,7 +200,7 @@ func TestValidateTransactions_AllowMissingVerdicts_Passes(t *testing.T) {
 				return map[string]bool{txs[0].Hash().Hex(): false}, nil
 			}
 
-			counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_allowed")
+			counter := txValidationResultsTotal.WithLabelValues("none", "eth_sendRawTransaction", "missing_verdict_allowed")
 			before := testutil.ToFloat64(counter)
 			m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: failOpen, allowMissingVerdicts: true}
 			err := m.validate(context.Background(), "eth_sendRawTransaction", txs)
@@ -217,8 +217,8 @@ func TestValidateTransactions_AllowMissingVerdicts_UnauthorizedWins(t *testing.T
 		return map[string]bool{txs[0].Hash().Hex(): true}, nil
 	}
 
-	rejectedCounter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "rejected")
-	allowedCounter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "missing_verdict_allowed")
+	rejectedCounter := txValidationResultsTotal.WithLabelValues("none", "eth_sendRawTransaction", "rejected")
+	allowedCounter := txValidationResultsTotal.WithLabelValues("none", "eth_sendRawTransaction", "missing_verdict_allowed")
 	rejectedBefore := testutil.ToFloat64(rejectedCounter)
 	allowedBefore := testutil.ToFloat64(allowedCounter)
 	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: true, allowMissingVerdicts: true}
@@ -235,7 +235,7 @@ func TestValidateTransactions_AllowMissingVerdicts_ServiceErrorFailClosed(t *tes
 		return nil, errors.New("service unavailable")
 	}
 
-	counter := txValidationResultsTotal.WithLabelValues("eth_sendRawTransaction", "error_fail_closed")
+	counter := txValidationResultsTotal.WithLabelValues("none", "eth_sendRawTransaction", "error_fail_closed")
 	before := testutil.ToFloat64(counter)
 	m := &txMiddlewareModule{endpoint: "http://test", fn: mockValidation, failOpen: false, allowMissingVerdicts: true}
 	err := m.validate(context.Background(), "eth_sendRawTransaction", []*types.Transaction{tx})

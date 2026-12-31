@@ -287,13 +287,13 @@ func (c *rpcCache) GetRPC(ctx context.Context, req *RPCReq) (*RPCRes, error) {
 	}
 	res, err := handler.GetRPCMethod(ctx, req)
 	if err != nil {
-		RecordCacheError(req.Method)
+		RecordCacheError(ctx, req.Method)
 		return nil, err
 	}
 	if res == nil {
-		RecordCacheMiss(req.Method)
+		RecordCacheMiss(ctx, req.Method)
 	} else {
-		RecordCacheHit(req.Method)
+		RecordCacheHit(ctx, req.Method)
 	}
 	return res, nil
 }

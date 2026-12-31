@@ -430,11 +430,13 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	// connections are not handled here.
 	start := time.Now()
 	methodLabel := MethodUnknown
+	// ctx is read when the deferred recorder runs: nil if populateContext
+	// rejected the request, which is recorded with auth="none".
+	var ctx context.Context
 	defer func() {
-		RecordHTTPRequestByMethodDuration(methodLabel, time.Since(start))
+		RecordHTTPRequestByMethodDuration(ctx, methodLabel, time.Since(start))
 	}()
 
-	var ctx context.Context
 	clientIP := s.clientIP(r)
 	if s.requestLogSampleRate > 0 && mrand.Float64() < s.requestLogSampleRate {
 		sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -463,7 +465,7 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 
 	// Reject new requests during drain
 	if s.isDraining.Load() {
-		httpResponseCodesTotal.WithLabelValues(strconv.Itoa(http.StatusServiceUnavailable)).Inc()
+		RecordHTTPResponseCode(ctx, strconv.Itoa(http.StatusServiceUnavailable))
 		http.Error(w, "Server is draining", http.StatusServiceUnavailable)
 		return
 	}
@@ -887,7 +889,7 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 				//
 				// That status differs between the batch and single-request paths — see
 				// deadlineShortCircuitStatus.
-				recordRPCCallsAll(callMethods, callBackends, RPCRequestSourceHTTP, deadlineShortCircuitStatus(isBatch))
+				recordRPCCallsAll(ctx, callMethods, callBackends, RPCRequestSourceHTTP, deadlineShortCircuitStatus(isBatch))
 				return nil, false, "", httpRequestMethodLabel(isBatch, callMethods), context.DeadlineExceeded
 			}
 
@@ -906,7 +908,7 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 					// single envelope for the whole request set — see the short-circuit
 					// case above for why every element must use the fallback status
 					// rather than any per-element result computed so far.
-					recordRPCCallsAll(callMethods, callBackends, RPCRequestSourceHTTP, statusCodeBadRequest)
+					recordRPCCallsAll(ctx, callMethods, callBackends, RPCRequestSourceHTTP, statusCodeBadRequest)
 					return nil, false, "", httpRequestMethodLabel(isBatch, callMethods), err
 				}
 				log.Error(
@@ -989,7 +991,7 @@ func (s *Server) handleBatchRPC(ctx context.Context, reqs []json.RawMessage, isL
 		servedByString += sb
 	}
 
-	recordRPCCalls(responses, callMethods, callBackends, RPCRequestSourceHTTP, statusCodeInternal)
+	recordRPCCalls(ctx, responses, callMethods, callBackends, RPCRequestSourceHTTP, statusCodeInternal)
 
 	return responses, cached, servedByString, httpRequestMethodLabel(isBatch, callMethods), nil
 }
@@ -1070,6 +1072,7 @@ func (s *Server) shouldHandleWSRPC(req *RPCReq) bool {
 func (s *Server) handleWSRPC(ctx context.Context, req *RPCReq, isLimited limiterFunc, bypassLimit bool) *RPCRes {
 	res, servedBy := s.handleWSRPCInner(ctx, req, isLimited, bypassLimit)
 	RecordRPCCall(
+		ctx,
 		backendNameFromServedBy(servedBy),
 		s.metricMethodName(req.Method),
 		statusCodeForRPCRes(res),
@@ -1156,13 +1159,13 @@ func (s *Server) populateContext(w http.ResponseWriter, r *http.Request, clientI
 				log.Debug("allowing unauthenticated request due to public_access enabled")
 			} else {
 				log.Info("blocked unauthorized request", "authorization", authorization)
-				httpResponseCodesTotal.WithLabelValues("401").Inc()
+				RecordHTTPResponseCode(r.Context(), "401")
 				w.WriteHeader(401)
 				return nil
 			}
 		} else if s.authenticatedPaths[authorization] == "" {
 			// Invalid API key provided - always reject regardless of public_access
-			httpResponseCodesTotal.WithLabelValues("401").Inc()
+			RecordHTTPResponseCode(r.Context(), "401")
 			w.WriteHeader(401)
 			return nil
 		} else {
@@ -1523,7 +1526,7 @@ func writeRPCRes(ctx context.Context, w http.ResponseWriter, res *RPCRes) {
 		RecordRPCError(ctx, BackendProxyd, MethodUnknown, err)
 		return
 	}
-	httpResponseCodesTotal.WithLabelValues(strconv.Itoa(statusCode)).Inc()
+	RecordHTTPResponseCode(ctx, strconv.Itoa(statusCode))
 	RecordResponsePayloadSize(ctx, ww.Len)
 }
 
@@ -1540,7 +1543,7 @@ func writeBatchRPCRes(ctx context.Context, w http.ResponseWriter, res []*RPCRes)
 	// A batch envelope is always HTTP 200 — per-element outcomes are invisible to
 	// this metric by construction, so a batch in which every element failed still
 	// counts here as a 200. proxyd_rpc_calls_total is the per-element view.
-	httpResponseCodesTotal.WithLabelValues(statusCodeOK).Inc()
+	RecordHTTPResponseCode(ctx, statusCodeOK)
 	RecordResponsePayloadSize(ctx, ww.Len)
 }
 
